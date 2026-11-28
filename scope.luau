@@ -23871,7 +23871,24 @@ return function(props: {
 						return Path
 					end
 				end
+			local function DescribeOrigin(CallInfo)
+				if typeof(CallInfo.Origin) == "Instance" then
+					return GetScriptPath(CallInfo.Origin) or "-- (failed to get script path)"
+				end
+				if CallInfo.IsExecutor then return "-- (executor call)" end
+				if CallInfo.IsRakNet then return "-- (RakNet: no origin info)" end
 
+				if typeof(CallInfo.Function) == "function" then
+					local ok, env = pcall(getfenv, CallInfo.Function)
+					local s = ok and typeof(env) == "table" and rawget(env, "script")
+					if typeof(s) == "Instance" then
+						return GetScriptPath(s) or "-- (failed to get script path)"
+					end
+				end
+
+				if CallInfo.IsActor then return "-- (actor call: origin not bridged)" end
+				return "-- (no script origin)"
+			end
 				local Success, FullName = pcall(function()
 					return Origin:GetFullName()
 				end)
@@ -23895,13 +23912,10 @@ return function(props: {
 
 						local Lines = { Header() }
 						for Index, CallInfo in Log.Calls do
-							local Line = "-- (no script origin)"
-							if typeof(CallInfo.Origin) == "Instance" then
-								Line = GetScriptPath(CallInfo.Origin) or "-- (failed to get script path)"
-							end
+	print(Index, typeof(CallInfo.Origin), CallInfo.IsExecutor, CallInfo.IsRakNet, CallInfo.IsActor)
 
-							table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
-						end
+	table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. DescribeOrigin(CallInfo))
+end
 
 						setclipboard(table.concat(Lines, "\n\n"))
 						wax.shared.Sonner.success("Copied script paths of " .. Total .. " calls to clipboard")
