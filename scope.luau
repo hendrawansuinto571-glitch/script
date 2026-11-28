@@ -23862,6 +23862,7 @@ return function(props: {
 
 		--// [ADDED] Copy All (right-click on a remote, works for Outgoing + Incoming) \\--
 		--// Wrapped in pcall: if anything here fails, the original menu still works. \\--
+		--// [ADDED] Copy All (right-click on a remote, works for Outgoing + Incoming) \\--
 		pcall(function()
 			local function GetScriptPath(Origin)
 				local HasSerializer, Serializer = pcall(require, "@src/Utils/CodeGen/Serializer/Instance")
@@ -23871,28 +23872,42 @@ return function(props: {
 						return Path
 					end
 				end
-			local function DescribeOrigin(CallInfo)
-				if typeof(CallInfo.Origin) == "Instance" then
-					return GetScriptPath(CallInfo.Origin) or "-- (failed to get script path)"
-				end
-				if CallInfo.IsExecutor then return "-- (executor call)" end
-				if CallInfo.IsRakNet then return "-- (RakNet: no origin info)" end
 
-				if typeof(CallInfo.Function) == "function" then
-					local ok, env = pcall(getfenv, CallInfo.Function)
-					local s = ok and typeof(env) == "table" and rawget(env, "script")
-					if typeof(s) == "Instance" then
-						return GetScriptPath(s) or "-- (failed to get script path)"
-					end
-				end
-
-				if CallInfo.IsActor then return "-- (actor call: origin not bridged)" end
-				return "-- (no script origin)"
-			end
 				local Success, FullName = pcall(function()
 					return Origin:GetFullName()
 				end)
 				return Success and FullName or nil
+			end
+
+			-- Cari Instance script dari CallInfo (Origin, atau fallback ke env function)
+			local function ResolveOrigin(CallInfo)
+				if typeof(CallInfo.Origin) == "Instance" then
+					return CallInfo.Origin
+				end
+
+				if typeof(CallInfo.Function) == "function" then
+					local Ok, Env = pcall(getfenv, CallInfo.Function)
+					if Ok and typeof(Env) == "table" then
+						local Script = rawget(Env, "script")
+						if typeof(Script) == "Instance" then
+							return Script
+						end
+					end
+				end
+
+				return nil
+			end
+
+			local function DescribeOrigin(CallInfo)
+				local Origin = ResolveOrigin(CallInfo)
+				if Origin then
+					return GetScriptPath(Origin) or "-- (failed to get script path)"
+				end
+
+				if CallInfo.IsExecutor then return "-- (executor call)" end
+				if CallInfo.IsRakNet then return "-- (RakNet: no origin info)" end
+				if CallInfo.IsActor then return "-- (actor call: origin not bridged)" end
+				return "-- (no script origin)"
 			end
 
 			local function Header()
@@ -23912,10 +23927,16 @@ return function(props: {
 
 						local Lines = { Header() }
 						for Index, CallInfo in Log.Calls do
-	print(Index, typeof(CallInfo.Origin), CallInfo.IsExecutor, CallInfo.IsRakNet, CallInfo.IsActor)
+							-- debug, hapus kalau udah ketemu masalahnya
+							print(Index, typeof(CallInfo.Origin), CallInfo.IsExecutor, CallInfo.IsRakNet, CallInfo.IsActor)
 
-	table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. DescribeOrigin(CallInfo))
-end
+							local Ok, Line = pcall(DescribeOrigin, CallInfo)
+							if not Ok then
+								Line = "-- (error: " .. tostring(Line) .. ")"
+							end
+
+							table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
+						end
 
 						setclipboard(table.concat(Lines, "\n\n"))
 						wax.shared.Sonner.success("Copied script paths of " .. Total .. " calls to clipboard")
@@ -23945,10 +23966,10 @@ end
 								local FirstSeenAt = {}
 								for Index, CallInfo in Log.Calls do
 									local Head = "-- [" .. Index .. "/" .. Total .. "] "
-									local Origin = CallInfo.Origin
+									local Origin = ResolveOrigin(CallInfo)
 
-									if typeof(Origin) ~= "Instance" then
-										table.insert(Results, Head .. "(no script origin)")
+									if not Origin then
+										table.insert(Results, Head .. DescribeOrigin(CallInfo))
 										continue
 									end
 
