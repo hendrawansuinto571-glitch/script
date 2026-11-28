@@ -41,130 +41,35 @@ local function getRootPart()
 end
 
 -- ══════════════════════════════════════════════════════════════════
--- 2. WARP NETWORK SYSTEM RESOLVER (ReplicatedStorage.Shared.Events)
+-- 2. DIRECT REMOTE RESOLVER (berdasarkan recon, bukan WARP)
 -- ══════════════════════════════════════════════════════════════════
--- Deep Fish menggunakan framework networking WARP!
--- Event client-server dikirim melalui require(ReplicatedStorage.Shared.Events).Client(name)
-local SharedEvents = nil
-local function initSharedEvents()
-    local sharedFolder = ReplicatedStorage:FindFirstChild("Shared")
-    local eventsModule = sharedFolder and sharedFolder:FindFirstChild("Events")
-    if eventsModule and eventsModule:IsA("ModuleScript") then
-        local ok, res = pcall(require, eventsModule)
-        if ok and type(res) == "table" then
-            SharedEvents = res
-        end
-    end
+local RE, RF = {}, {}
+local function scanRemotes()
+    local ev = ReplicatedStorage:FindFirstChild("Events")
+    if not ev then return end
+    local re = ev:FindFirstChild("RemoteEvents")
+    if re then for _,o in ipairs(re:GetChildren()) do
+        if o:IsA("RemoteEvent") then RE[o.Name] = o end
+    end end
+    local rf = ev:FindFirstChild("RemoteFunctions")
+    if rf then for _,o in ipairs(rf:GetChildren()) do
+        if o:IsA("RemoteFunction") then RF[o.Name] = o end
+    end end
 end
-pcall(initSharedEvents)
+scanRemotes()
 
--- Fallback Raw Remotes
-local Remotes = {
-    ThrowRod        = nil,
-    FishCaught      = nil,
-    FishHooked      = nil,
-    ReelBait        = nil,
-    CancelThrow     = nil,
-    Fishing         = nil,
-    EquipTool       = nil,
-    Teleport        = nil,
-    BaitShop        = nil,
-    RodShop         = nil,
-    DailyRewards    = nil,
-    DailyClaimable  = nil,
-    PlaytimeGift    = nil,
-    Streak          = nil,
-    NextDayReward   = nil,
-    Codes           = nil,
-    SellAll         = nil,
-    Sell            = nil,
-}
-
-local function resolveRawRemotes()
-    local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
-    local reFolder = eventsFolder and eventsFolder:FindFirstChild("RemoteEvents")
-    local rfFolder = eventsFolder and eventsFolder:FindFirstChild("RemoteFunctions")
-
-    local function getRE(name)
-        if reFolder then
-            local obj = reFolder:FindFirstChild(name)
-            if obj and obj:IsA("RemoteEvent") then return obj end
-        end
-        return ReplicatedStorage:FindFirstChild(name, true)
-    end
-
-    local function getRF(name)
-        if rfFolder then
-            local obj = rfFolder:FindFirstChild(name)
-            if obj and obj:IsA("RemoteFunction") then return obj end
-        end
-        return ReplicatedStorage:FindFirstChild(name, true)
-    end
-
-    Remotes.ThrowRod        = getRE("ThrowRod")
-    Remotes.FishCaught      = getRE("FishCaught")
-    Remotes.FishHooked      = getRE("FishHooked")
-    Remotes.ReelBait        = getRE("ReelBait")
-    Remotes.CancelThrow     = getRE("CancelThrow")
-    Remotes.Fishing         = getRE("Fishing")
-    Remotes.EquipTool       = getRE("EquipTool")
-    Remotes.Teleport        = getRE("Teleport")
-    Remotes.BaitShop        = getRE("BaitShop")
-    Remotes.RodShop         = getRE("RodShop")
-    Remotes.DailyRewards    = getRE("DailyRewards")
-    Remotes.DailyClaimable  = getRE("DailyClaimable")
-    Remotes.PlaytimeGift    = getRE("PlaytimeGift")
-    Remotes.Streak          = getRE("Streak")
-    Remotes.NextDayReward   = getRE("NextDayReward")
-    Remotes.Codes           = getRE("Codes")
-    Remotes.SellAll         = getRF("SellAll")
-    Remotes.Sell            = getRF("Sell")
-end
-pcall(resolveRawRemotes)
-
--- Fungsi Universal untuk Fire Event Client (Warp First, Fallback Raw RE)
-local function fireClientEvent(name, ...)
-    local fired = false
-    if SharedEvents and SharedEvents.Client then
-        local ok = pcall(function(...)
-            local ev = SharedEvents.Client(name)
-            if ev and ev.Fire then
-                ev:Fire(...)
-                fired = true
-            end
-        end, ...)
-        if fired then return true end
-    end
-
-    if Remotes[name] and Remotes[name]:IsA("RemoteEvent") then
-        local ok = pcall(function(...)
-            Remotes[name]:FireServer(...)
-            fired = true
-        end, ...)
-        if fired then return true end
-    end
-    return fired
+local function fireRE(name, ...)
+    local re = RE[name] or ReplicatedStorage:FindFirstChild(name, true)
+    if not re or not re:IsA("RemoteEvent") then return false end
+    local ok = pcall(function(...) re:FireServer(...) end, ...)
+    return ok
 end
 
--- Fungsi Universal untuk Invoke RPC Client (Warp First, Fallback Raw RF)
-local function invokeClientRPC(name, ...)
-    if SharedEvents and SharedEvents.Client then
-        local ok, res = pcall(function(...)
-            local fn = SharedEvents.Client(name)
-            if fn and fn.Invoke then
-                return fn:Invoke(...)
-            end
-        end, ...)
-        if ok and res ~= nil then return res end
-    end
-
-    if Remotes[name] and Remotes[name]:IsA("RemoteFunction") then
-        local ok, res = pcall(function(...)
-            return Remotes[name]:InvokeServer(...)
-        end, ...)
-        if ok and res ~= nil then return res end
-    end
-    return nil
+local function invokeRF(name, ...)
+    local rf = RF[name] or ReplicatedStorage:FindFirstChild(name, true)
+    if not rf or not rf:IsA("RemoteFunction") then return nil end
+    local ok, res = pcall(function(...) return rf:InvokeServer(...) end, ...)
+    return ok and res or nil
 end
 
 -- ══════════════════════════════════════════════════════════════════
@@ -884,43 +789,89 @@ end
 
 -- ── MODE 1: LEGIT AUTO FISH (NATIVE CONTROLLER + 100% PERFECT WIN) ───
 -- Menggunakan sistem AutoFishing bawaan game + auto complete minigame tarikan 100%
-local function setupLegitAutoFishing(enable)
-    local fishingCtrl, throwCtrl = getControllers()
-    if not fishingCtrl then
-        logMessage("Controller Fishing tidak ditemukan di PlayerScripts.")
-        return
+-- Cari minigame di banyak path (tidak hanya Sub.CatchMinigame)
+local function findMinigameObjects()
+    local _, tc = getControllers()
+    if not tc then return {} end
+    local list, seen = {}, {}
+    local function add(v) if v and not seen[v] then seen[v]=true; table.insert(list,v) end end
+    if tc.Sub then
+        add(tc.Sub.CatchMinigame); add(tc.Sub.Minigame); add(tc.Sub.Reel)
+        add(tc.Sub.ReelMinigame); add(tc.Sub.FishMinigame)
+        add(tc.Sub.FishingMinigame); add(tc.Sub.CatchGame); add(tc.Sub.Sub and tc.Sub.Sub.CatchMinigame)
     end
+    add(tc.CatchMinigame); add(tc.Minigame); add(tc.Reel)
+    add(tc.ReelMinigame); add(tc.FishMinigame); add(tc.CatchGame)
+    return list
+end
 
-    -- Bypass pembatasan area agar bisa mancing di mana saja
-    pcall(function()
-        fishingCtrl.CanThrow = true
-    end)
+local function tryCompleteActiveMinigames()
+    local did = false
+    for _, mg in ipairs(findMinigameObjects()) do
+        local okA, active = pcall(function()
+            if type(mg.IsActive) == "function" then return mg:IsActive() end
+            if type(mg.Active) == "boolean" then return mg.Active end
+            return false
+        end)
+        if okA and active then
+            -- Coba semua nama method completion
+            for _, m in ipairs({"Finish","Complete","Win","Success","EndMinigame","End","Catch"}) do
+                if type(mg[m]) == "function" then
+                    local ok1 = pcall(function() mg[m](mg, true) end)
+                    if not ok1 then pcall(function() mg[m](mg) end) end
+                    did = true
+                end
+            end
+            -- Coba set property
+            pcall(function() mg.Progress = 1 end)
+            pcall(function() mg.Percentage = 1 end)
+            pcall(function() mg.Completed = true end)
+            -- Fallback via Fishing remote
+            fireRE("Fishing", "Complete", true)
+            fireRE("Fishing", "Finish", true)
+            fireRE("Fishing", true)
+        end
+    end
+    return did
+end
 
-    local autoFishing = rawget(fishingCtrl, "AutoFishing")
-    if autoFishing and autoFishing.SetOn then
-        autoFishing:SetOn(enable)
-        logMessage(string.format("Native AutoFishing: %s", enable and "ON" or "OFF"))
+local fishHookedConn
+local function setupLegitAutoFishing(enable)
+    local fc = getControllers()
+    if not fc then logMessage("Fishing controller tidak ditemukan"); return end
+    pcall(function() fc.CanThrow = true end)
+
+    if enable then
+        local af = rawget(fc, "AutoFishing")
+        if af and type(af.SetOn) == "function" then
+            pcall(function() af:SetOn(true) end)
+            logMessage("AutoFishing native: ON")
+        else
+            logMessage("AutoFishing module tidak ada — coba fire ThrowRod manual")
+            fireRE("ThrowRod", true, State.CastPower, math.random(100000,999999))
+        end
+
+        if not fishHookedConn and RE.FishHooked then
+            fishHookedConn = RE.FishHooked.OnClientEvent:Connect(function(...)
+                if State.AutoFish and State.FishMode == "Legit" then
+                    task.wait(0.05)
+                    tryCompleteActiveMinigames()
+                end
+            end)
+            logMessage("FishHooked di-hook")
+        end
     else
-        logMessage("AutoFishing module internal tidak ditemukan.")
+        local af = rawget(fc, "AutoFishing")
+        if af and type(af.SetOn) == "function" then pcall(function() af:SetOn(false) end) end
+        if fishHookedConn then fishHookedConn:Disconnect(); fishHookedConn = nil end
     end
 end
 
--- Heartbeat loop untuk menyelesaikan CatchMinigame dengan 100% Perfect Win
 RunService.Heartbeat:Connect(function()
     if State.AutoFish and State.FishMode == "Legit" then
-        local _, throwCtrl = getControllers()
-        if throwCtrl and throwCtrl.Sub and throwCtrl.Sub.CatchMinigame then
-            local mg = throwCtrl.Sub.CatchMinigame
-            if mg:IsActive() then
-                -- Selesaikan minigame tarikan seketika dengan status WIN (100% Perfect)
-                pcall(function()
-                    mg:Finish(true)
-                end)
-            end
-        end
+        tryCompleteActiveMinigames()
     end
 end)
-
 -- ── MODE 2: INSTANT / FAST FARM (DIRECT WARP NETWORKING) ────────
 local instantFishBusy = false
 local function runInstantFishStep()
@@ -930,40 +881,49 @@ local function runInstantFishStep()
     task.spawn(function()
         pcall(function()
             if State.EquipRodAuto then equipFishingRod() end
+            local fc = getControllers()
+            if fc then pcall(function() fc.CanThrow = true end) end
 
-            local fishingCtrl, throwCtrl = getControllers()
-            if fishingCtrl then
-                fishingCtrl.CanThrow = true
-            end
-
-            -- 1. Lempar Kail (ThrowRod) via WARP
             local reqId = math.random(100000, 999999)
-            fireClientEvent("ThrowRod", true, State.CastPower or 0.85, reqId)
+            local power = State.CastPower or 0.85
 
-            -- Tunggu delay sebentar (skip fight/reeling cinematic)
+            -- 1. Throw
+            fireRE("ThrowRod", true, power, reqId)
             task.wait(State.InstantCatchDelay or 0.35)
 
-            -- 2. Ambil ThrowId aktif dari throw controller jika ada
-            local throwId = (throwCtrl and throwCtrl.ThrowId) or reqId
+            -- 2. Hook (banyak game butuh ini sebelum catch)
+            fireRE("FishHooked", true, reqId)
+            task.wait(0.08)
 
-            -- 3. Eksekusi remote FishCaught langsung via WARP
-            fireClientEvent("FishCaught", true, throwId, { 1 }, true)
+            -- 3. Complete minigame kalau ada
+            tryCompleteActiveMinigames()
 
-            -- 4. Reset kail
-            fireClientEvent("ReelBait", true, false)
+            -- 4. Fishing remote fallback
+            fireRE("Fishing", "Complete", true)
+            task.wait(0.05)
 
-            if throwCtrl and throwCtrl.Active then
-                pcall(function() throwCtrl:EndImmediate() end)
+            -- 5. Catch dengan beberapa signature
+            fireRE("FishCaught", true, reqId, {1}, true)
+            task.wait(0.05)
+            fireRE("FishCaught", true, reqId)
+            fireRE("FishCaught", true)
+
+            -- 6. Reset kail
+            fireRE("ReelBait", true, false)
+
+            -- 7. End cinematic
+            local _, tc = getControllers()
+            if tc then
+                for _, m in ipairs({"EndImmediate","End","Finish","Stop"}) do
+                    if type(tc[m]) == "function" then pcall(function() tc[m](tc) end) end
+                end
             end
 
             State.FishCaughtCount = State.FishCaughtCount + 1
-            logMessage(string.format("Instant Catch #%d berhasil!", State.FishCaughtCount))
+            logMessage(string.format("Instant Catch #%d", State.FishCaughtCount))
 
-            -- Auto Sell saat counter mencapai batas
             if State.AutoSell and (State.FishCaughtCount % (State.AutoSellOnCount or 8) == 0) then
-                task.spawn(function()
-                    pcall(sellAllFishRemote)
-                end)
+                task.spawn(sellAllFishRemote)
             end
         end)
         task.wait(0.5)
@@ -1002,40 +962,38 @@ end)
 -- 9. CORE LOGIC: REMOTE AUTO SELL ALL (WARP INVOKE)
 -- ══════════════════════════════════════════════════════════════════
 function sellAllFishRemote()
-    local result = invokeClientRPC("SellAll", 5, "Fish", nil)
-    local success = false
-
-    if result and type(result) == "table" and result.Amount then
-        success = true
-        State.TotalSoldCoins = State.TotalSoldCoins + (result.Value or 0)
-        logMessage(string.format("Berhasil jual %d ikan! Pendapatan: +%s koin", result.Amount, tostring(result.Value or 0)))
-    else
-        -- Fallback invoke bentuk lain
-        local res2 = invokeClientRPC("SellAll", "Fish") or invokeClientRPC("SellAll")
-        if res2 ~= nil then
-            success = true
-            logMessage("Remote SellAll berhasil dipanggil!")
-        else
-            logMessage("Remote SellAll dipanggil (menunggu respon server).")
-        end
+    local rf = RF.SellAll or ReplicatedStorage:FindFirstChild("SellAll", true)
+    if not rf or not rf:IsA("RemoteFunction") then
+        logMessage("SellAll RemoteFunction tidak ditemukan!"); return false
     end
 
-    State.LastSellTime = tick()
-    return success
-end
-
--- Auto Sell Timer Loop
-task.spawn(function()
-    while true do
-        if State.AutoSell and State.AutoSellInterval and State.AutoSellInterval > 0 then
-            if tick() - State.LastSellTime >= State.AutoSellInterval then
-                pcall(sellAllFishRemote)
+    -- Coba semua signature (server abaikan yang salah, tidak error)
+    local sigs = {
+        {"default", {}},
+        {"Fish", {"Fish"}},
+        {"All", {"All"}},
+        {"1,Fish", {1, "Fish"}},
+        {"5,Fish", {5, "Fish"}},
+        {"5,Fish,nil", {5, "Fish", nil}},
+        {"Fish,5", {"Fish", 5}},
+    }
+    for _, s in ipairs(sigs) do
+        local label, args = s[1], s[2]
+        local ok, res = pcall(function() return rf:InvokeServer(table.unpack(args)) end)
+        if ok and res ~= nil then
+            logMessage(string.format("SellAll[%s] OK → %s", label, tostring(res)))
+            if type(res) == "table" and res.Amount then
+                State.TotalSoldCoins = State.TotalSoldCoins + (res.Value or 0)
             end
+            State.LastSellTime = tick()
+            return true
         end
-        task.wait(2)
+        task.wait(0.2)
     end
-end)
-
+    logMessage("SellAll: semua signature tidak ada respon server (cek apakah kamu dekat NPC Sell)")
+    State.LastSellTime = tick()
+    return false
+end
 -- ══════════════════════════════════════════════════════════════════
 -- 10. CORE LOGIC: TELEPORT MENU (ISLANDS & NPCS)
 -- ══════════════════════════════════════════════════════════════════
@@ -1070,26 +1028,38 @@ end
 -- 11. CORE LOGIC: AUTO BUY BAIT & ROD
 -- ══════════════════════════════════════════════════════════════════
 local function buyBaitRemote(baitName, count)
-    local ok = fireClientEvent("BaitShop", true, "Buy", baitName, count or 1)
-    if ok then
-        logMessage(string.format("Beli Umpan '%s' x%d terkirim!", baitName, count or 1))
-    else
-        logMessage("Gagal memanggil Remote BaitShop.")
+    logMessage(string.format("Beli umpan: %s x%d", baitName, count))
+    local payloads = {
+        {"Buy", baitName, count},
+        {"Purchase", baitName, count},
+        {"BuyBait", baitName, count},
+        {baitName, count},
+        {"Buy", baitName},
+    }
+    for _, p in ipairs(payloads) do
+        if RE.BaitShop then pcall(function() RE.BaitShop:FireServer(table.unpack(p)) end) end
+        if RE.Shop then pcall(function() RE.Shop:FireServer(table.unpack(p)) end) end
+        task.wait(0.15)
     end
+    logMessage("BaitShop: semua payload dikirim")
 end
 
 local function buyRodRemote(rodName)
-    local ok = fireClientEvent("RodShop", true, "Buy", rodName)
-    if ok then
-        logMessage(string.format("Beli Pancing '%s' terkirim!", rodName))
-    else
-        logMessage("Gagal memanggil Remote RodShop.")
+    logMessage("Beli rod: " .. rodName)
+    local payloads = {
+        {"Buy", rodName}, {"Purchase", rodName}, {rodName}, {"BuyRod", rodName},
+    }
+    for _, p in ipairs(payloads) do
+        if RE.RodShop then pcall(function() RE.RodShop:FireServer(table.unpack(p)) end) end
+        if RE.Shop then pcall(function() RE.Shop:FireServer(table.unpack(p)) end) end
+        task.wait(0.15)
     end
 end
 
 local function equipRodRemote(rodName)
-    fireClientEvent("RodShop", true, "Equip", rodName)
-    logMessage(string.format("Equip Rod '%s' terkirim!", rodName))
+    if RE.RodShop then pcall(function() RE.RodShop:FireServer("Equip", rodName) end) end
+    if RE.EquipTool then pcall(function() RE.EquipTool:FireServer(true, rodName) end) end
+    logMessage("Equip Rod: " .. rodName)
 end
 
 -- ══════════════════════════════════════════════════════════════════
@@ -1283,19 +1253,32 @@ DashTab:CreateInput({
 })
 
 DashTab:CreateButton({
-    Name = "Cek Status Lengkap (;status)",
+    Name = "🔍 Diagnostic: Cek Semua Remotes",
     Callback = function()
-        executeCommand("status")
+        local reC, rfC = 0, 0
+        for _ in pairs(RE) do reC = reC + 1 end
+        for _ in pairs(RF) do rfC = rfC + 1 end
+        logMessage(string.format("=== DIAGNOSTIC === RE:%d RF:%d", reC, rfC))
+
+        local keys = {"ThrowRod","FishCaught","FishHooked","ReelBait","Fishing",
+                      "BaitShop","RodShop","Shop","EquipTool","ConsumeBait"}
+        for _, k in ipairs(keys) do
+            logMessage(string.format("  RE[%s] = %s", k, RE[k] and "OK" or "MISSING"))
+        end
+        for _, k in ipairs({"SellAll","Sell"}) do
+            logMessage(string.format("  RF[%s] = %s", k, RF[k] and "OK" or "MISSING"))
+        end
+
+        -- Cek minigame path
+        local found = findMinigameObjects()
+        logMessage(string.format("Minigame objects ditemukan: %d", #found))
+        for i, mg in ipairs(found) do
+            logMessage(string.format("  [%d] %s (IsActive=%s)", i,
+                tostring(mg), tostring(type(mg.IsActive) == "function" and "function" or "?")))
+        end
+        logMessage("=== END DIAGNOSTIC ===")
     end,
 })
-
-DashTab:CreateSection("Aktivitas & Log Eksekusi")
-
-State.StatusParagraph = DashTab:CreateParagraph({
-    Title = "Console / Activity Log",
-    Content = "Script siap. Silahkan aktifkan Auto Fish atau fitur lainnya."
-})
-
 -- ── TAB 2: AUTO FISHING ──────────────────────────────────────────
 local FishTab = Window:CreateTab("Auto Fish", "sprout", "Main")
 
