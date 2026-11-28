@@ -23656,6 +23656,7 @@ local Types = require("@src/Window/Types")
 
 local DirectionTabs = require(script.Parent.DirectionTabs)
 local Ratelimiter = require("@src/Utils/Ratelimiter")
+local InstanceSerializer = require("@src/Utils/CodeGen/Serializer/Instance")
 
 --// UI \\--
 return function(props: {
@@ -23849,6 +23850,79 @@ return function(props: {
 					end
 
 					wax.shared.Sonner.success(`{Log.Blocked and "Started" or "Stopped"} blocking event`)
+				end,
+			},
+			{
+				Text = "Copy All Script Paths",
+				Icon = "file-search",
+				Callback = function()
+					local Paths, Seen = {}, {}
+					for _, CallInfo in Log.Calls do
+						if typeof(CallInfo.Origin) == "Instance" then
+							local Success, Path = pcall(InstanceSerializer.Serialize, CallInfo.Origin)
+							if Success and not Seen[Path] then
+								Seen[Path] = true
+								table.insert(Paths, Path)
+							end
+						end
+					end
+
+					if #Paths == 0 then
+						wax.shared.Sonner.error("No script paths found for this event")
+						return
+					end
+
+					local Success, Error = pcall(setclipboard, table.concat(Paths, "\n\n"))
+					if Success then
+						wax.shared.Sonner.success(`Copied {#Paths} script path(s) to clipboard`)
+					else
+						wax.shared.Sonner.error("Failed to copy script paths to clipboard")
+						warn("Failed to copy script paths to clipboard", Error)
+					end
+				end,
+			},
+			{
+				Text = "Copy All Decompiled Scripts",
+				Icon = "file-text",
+				Condition = function()
+					return typeof(decompile) == "function"
+				end,
+				Callback = function()
+					if typeof(decompile) ~= "function" then
+						return
+					end
+
+					task.spawn(function()
+						local Results, Seen = {}, {}
+						for _, CallInfo in Log.Calls do
+							local Origin = CallInfo.Origin
+							if typeof(Origin) == "Instance" then
+								local PathSuccess, Path = pcall(InstanceSerializer.Serialize, Origin)
+								if PathSuccess and not Seen[Path] then
+									Seen[Path] = true
+
+									local Success, Source = pcall(decompile, Origin)
+									table.insert(
+										Results,
+										"-- ===== " .. Path .. " =====\n" .. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
+									)
+								end
+							end
+						end
+
+						if #Results == 0 then
+							wax.shared.Sonner.error("No scripts found to decompile for this event")
+							return
+						end
+
+						local Success, Error = pcall(setclipboard, table.concat(Results, "\n\n"))
+						if Success then
+							wax.shared.Sonner.success(`Copied {#Results} decompiled script(s) to clipboard`)
+						else
+							wax.shared.Sonner.error("Failed to copy decompiled scripts to clipboard")
+							warn("Failed to copy decompiled scripts to clipboard", Error)
+						end
+					end)
 				end,
 			},
 			{
