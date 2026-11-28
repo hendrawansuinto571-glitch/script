@@ -23,7 +23,8 @@ local SCRIPT_BASE_URL = "https://raw.githubusercontent.com/hendrawansuinto571-gl
 local GITHUB_REPO     = "hendrawansuinto571-glitch/script"
 
 local ALLOWED_GAMES = {
-    [122954079363953] = { name = "Blush Canyon", script = "blush" },
+    [122954079363953] = { name = "Mountain Excavation", script = "mountain" },
+    [132239307080610] = { name = "Deep Fish", script = "deepfish" },
     [3218570640]      = { name = "Blush Canyon", script = "blush" },
     [10998366807]     = { name = "Egg Farm Adventure", script = "egg" },
     [101277003916102] = { name = "Hyper-Realistic Ragdoll", script = "ragdoll" },
@@ -288,8 +289,17 @@ local function validateGame()
         local rs = game:GetService("ReplicatedStorage")
         local svcs = rs and rs:FindFirstChild("Services")
         local cfg = svcs and svcs:FindFirstChild("Config")
-        if ms or (cfg and cfg:FindFirstChild("MountainConfig")) then
+        local crates = workspace:FindFirstChild("LuckyCrates")
+        local shops = workspace:FindFirstChild("ToolShopDisplays")
+        local hangars = workspace:FindFirstChild("HangarPrompts")
+        if ms or crates or shops or hangars or (cfg and cfg:FindFirstChild("MountainConfig")) then
             gameInfo = { name = "Mountain Excavation", script = "mountain" }
+            return
+        end
+        local wf = workspace:FindFirstChild("World")
+        local rsEvents = rs and rs:FindFirstChild("Events")
+        if (wf and wf:FindFirstChild("World 1")) or (rsEvents and rsEvents:FindFirstChild("RemoteEvents") and rsEvents.RemoteEvents:FindFirstChild("ThrowRod")) then
+            gameInfo = { name = "Deep Fish", script = "deepfish" }
             return
         end
         local obitel = workspace:FindFirstChild("Obitel")
@@ -323,7 +333,13 @@ local function validateGame()
     -- 2. Cek deteksi elemen khas di Workspace / PlayerScripts
     if not gameInfo then
         pcall(function()
-            local obitel = workspace:FindFirstChild("Obitel")
+            local wf = workspace:FindFirstChild("World")
+        local rsEvents = rs and rs:FindFirstChild("Events")
+        if (wf and wf:FindFirstChild("World 1")) or (rsEvents and rsEvents:FindFirstChild("RemoteEvents") and rsEvents.RemoteEvents:FindFirstChild("ThrowRod")) then
+            gameInfo = { name = "Deep Fish", script = "deepfish" }
+            return
+        end
+        local obitel = workspace:FindFirstChild("Obitel")
             local islands = workspace:FindFirstChild("Islands") or (obitel and obitel:FindFirstChild("Islands"))
             if obitel or islands then
                 gameInfo = { name = "Cultivation Legends", script = "cultivationlegends" }
@@ -2064,6 +2080,9 @@ function UnionsalHub:CreateWindow(config)
 
     -- Function to switch active tab
     local function selectTab(tabObj)
+        if DashboardPage then
+            DashboardPage.Visible = false
+        end
         for _, t in pairs(Window.Tabs) do
             if t.Page then t.Page.Visible = false end
             if t.NavButton then
@@ -2074,11 +2093,16 @@ function UnionsalHub:CreateWindow(config)
             end
         end
 
-        tabObj.Page.Visible = true
-        tabObj.Page.Position = UDim2.new(0, 0, 0, 8)
-        TweenService:Create(tabObj.Page, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-            Position = UDim2.new(0, 0, 0, 0)
-        }):Play()
+        local isDash = (tabObj == DashboardTabObj or tabObj.Page == DashboardPage)
+        local activePage = isDash and DashboardPage or tabObj.Page
+
+        if activePage then
+            activePage.Visible = true
+            activePage.Position = UDim2.new(0, 0, 0, 8)
+            TweenService:Create(activePage, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Position = UDim2.new(0, 0, 0, 0)
+            }):Play()
+        end
 
         if tabObj.NavButton then
             tabObj.NavButton.BackgroundColor3 = THEME.AccentPurple
@@ -2089,7 +2113,7 @@ function UnionsalHub:CreateWindow(config)
         end
 
         PageTitle.Text = tabObj.Name
-        PageSubtitle.Text = (tabObj.Name == "Dashboard" and ("Welcome to " .. TitleName) or (tabObj.Name .. " modules for " .. ActiveGame))
+        PageSubtitle.Text = (isDash and ("Welcome to " .. TitleName) or (tabObj.Name .. " modules for " .. ActiveGame))
         Window.CurrentTab = tabObj
 
         if sInput and sInput.Text ~= "" then
@@ -2163,7 +2187,16 @@ function UnionsalHub:CreateWindow(config)
     -- ║  TAB CREATION METHOD                      ║
     -- ╚═══════════════════════════════════════════╝
     function Window:CreateTab(tabName, iconName, categoryName)
+        if type(tabName) == "table" then
+            local t = tabName
+            tabName = t.Name or t.Title or "Tab"
+            iconName = t.Icon or t.IconName or "sprout"
+            categoryName = t.Category or t.CategoryName or "Main"
+        end
         categoryName = categoryName or "Main"
+        if tabName == "Dashboard" and Window.Tabs["Dashboard"] and Window.Tabs["Dashboard"] == DashboardTabObj then
+            tabName = "Status & Stats"
+        end
         local baseOrder = (categoryName == "Config" and 100 or 15)
 
         local TabPage = Instance.new("ScrollingFrame")
@@ -2812,6 +2845,18 @@ function UnionsalHub:CreateWindow(config)
             pC.TextXAlignment = Enum.TextXAlignment.Left
             pC.TextWrapped = true
             pC.Parent = pCard
+
+            local pObj = {
+                Card = pCard,
+                TitleLabel = pT,
+                ContentLabel = pC,
+                Set = function(self, newCfg)
+                    newCfg = newCfg or {}
+                    if newCfg.Title then pT.Text = newCfg.Title end
+                    if newCfg.Content then pC.Text = newCfg.Content end
+                end
+            }
+            return pObj
         end
 
         return tabObj
