@@ -1,9 +1,11 @@
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║           UNIONSAL SCRIPT HUB — Deep Fish (PlaceId: 132239307080610)    ║
--- ║   Complete Automation Suite • ReplicatedStorage.Events.RemoteEvents   ║
--- ║   Instant Auto Fishing • Legit Auto Fish • Auto Sell All (Remote)     ║
--- ║   Auto Buy Bait/Upgrades • Auto Rewards • 1-Click NPC/Island Teleport ║
--- ║   Full Anti-AFK • Command Parser (; ! /) • Character Physics Mod      ║
+-- ║           UNIONSAL SCRIPT HUB — Deep Fish (PlaceId: 132239307080610) ║
+-- ║   Complete Automation Suite • ReplicatedStorage.Shared.Events (WARP) ║
+-- ║   • Dual Auto Fish (Legit Native 100% Perfect & Instant Silent)      ║
+-- ║   • Remote Auto Sell All (Direct Warp Invoke: 5, "Fish", nil)        ║
+-- ║   • Instant Teleport Menu (All Islands & NPCs + Proximity Trigger)   ║
+-- ║   • Auto Buy Rod & Bait • Auto Claim Rewards (Daily, Streak, Gift)   ║
+-- ║   • Standalone Engine: Runs alone in executor OR via main.lua         ║
 -- ╚══════════════════════════════════════════════════════════════════╝
 
 getgenv()._UNIONSAL_CHILD_LOADED = true
@@ -12,12 +14,824 @@ getgenv()._NEMESIS_CHILD_LOADED = true
 local SCRIPT_BASE_URL = "https://raw.githubusercontent.com/hendrawansuinto571-glitch/script/main/"
 
 -- ══════════════════════════════════════════════════════════════════
--- 1. LOAD UI FRAMEWORK (main.lua)
+-- 1. ROBLOX CORE SERVICES
+-- ══════════════════════════════════════════════════════════════════
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local TweenService      = game:GetService("TweenService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui           = game:GetService("CoreGui")
+local VirtualUser       = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function getCharacter()
+    return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+end
+
+local function getHumanoid()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRootPart()
+    local char = LocalPlayer.Character
+    return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 2. WARP NETWORK SYSTEM RESOLVER (ReplicatedStorage.Shared.Events)
+-- ══════════════════════════════════════════════════════════════════
+-- Deep Fish menggunakan framework networking WARP!
+-- Event client-server dikirim melalui require(ReplicatedStorage.Shared.Events).Client(name)
+local SharedEvents = nil
+local function initSharedEvents()
+    local sharedFolder = ReplicatedStorage:FindFirstChild("Shared")
+    local eventsModule = sharedFolder and sharedFolder:FindFirstChild("Events")
+    if eventsModule and eventsModule:IsA("ModuleScript") then
+        local ok, res = pcall(require, eventsModule)
+        if ok and type(res) == "table" then
+            SharedEvents = res
+        end
+    end
+end
+pcall(initSharedEvents)
+
+-- Fallback Raw Remotes
+local Remotes = {
+    ThrowRod        = nil,
+    FishCaught      = nil,
+    FishHooked      = nil,
+    ReelBait        = nil,
+    CancelThrow     = nil,
+    Fishing         = nil,
+    EquipTool       = nil,
+    Teleport        = nil,
+    BaitShop        = nil,
+    RodShop         = nil,
+    DailyRewards    = nil,
+    DailyClaimable  = nil,
+    PlaytimeGift    = nil,
+    Streak          = nil,
+    NextDayReward   = nil,
+    Codes           = nil,
+    SellAll         = nil,
+    Sell            = nil,
+}
+
+local function resolveRawRemotes()
+    local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
+    local reFolder = eventsFolder and eventsFolder:FindFirstChild("RemoteEvents")
+    local rfFolder = eventsFolder and eventsFolder:FindFirstChild("RemoteFunctions")
+
+    local function getRE(name)
+        if reFolder then
+            local obj = reFolder:FindFirstChild(name)
+            if obj and obj:IsA("RemoteEvent") then return obj end
+        end
+        return ReplicatedStorage:FindFirstChild(name, true)
+    end
+
+    local function getRF(name)
+        if rfFolder then
+            local obj = rfFolder:FindFirstChild(name)
+            if obj and obj:IsA("RemoteFunction") then return obj end
+        end
+        return ReplicatedStorage:FindFirstChild(name, true)
+    end
+
+    Remotes.ThrowRod        = getRE("ThrowRod")
+    Remotes.FishCaught      = getRE("FishCaught")
+    Remotes.FishHooked      = getRE("FishHooked")
+    Remotes.ReelBait        = getRE("ReelBait")
+    Remotes.CancelThrow     = getRE("CancelThrow")
+    Remotes.Fishing         = getRE("Fishing")
+    Remotes.EquipTool       = getRE("EquipTool")
+    Remotes.Teleport        = getRE("Teleport")
+    Remotes.BaitShop        = getRE("BaitShop")
+    Remotes.RodShop         = getRE("RodShop")
+    Remotes.DailyRewards    = getRE("DailyRewards")
+    Remotes.DailyClaimable  = getRE("DailyClaimable")
+    Remotes.PlaytimeGift    = getRE("PlaytimeGift")
+    Remotes.Streak          = getRE("Streak")
+    Remotes.NextDayReward   = getRE("NextDayReward")
+    Remotes.Codes           = getRE("Codes")
+    Remotes.SellAll         = getRF("SellAll")
+    Remotes.Sell            = getRF("Sell")
+end
+pcall(resolveRawRemotes)
+
+-- Fungsi Universal untuk Fire Event Client (Warp First, Fallback Raw RE)
+local function fireClientEvent(name, ...)
+    local fired = false
+    if SharedEvents and SharedEvents.Client then
+        local ok = pcall(function(...)
+            local ev = SharedEvents.Client(name)
+            if ev and ev.Fire then
+                ev:Fire(...)
+                fired = true
+            end
+        end, ...)
+        if fired then return true end
+    end
+
+    if Remotes[name] and Remotes[name]:IsA("RemoteEvent") then
+        local ok = pcall(function(...)
+            Remotes[name]:FireServer(...)
+            fired = true
+        end, ...)
+        if fired then return true end
+    end
+    return fired
+end
+
+-- Fungsi Universal untuk Invoke RPC Client (Warp First, Fallback Raw RF)
+local function invokeClientRPC(name, ...)
+    if SharedEvents and SharedEvents.Client then
+        local ok, res = pcall(function(...)
+            local fn = SharedEvents.Client(name)
+            if fn and fn.Invoke then
+                return fn:Invoke(...)
+            end
+        end, ...)
+        if ok and res ~= nil then return res end
+    end
+
+    if Remotes[name] and Remotes[name]:IsA("RemoteFunction") then
+        local ok, res = pcall(function(...)
+            return Remotes[name]:InvokeServer(...)
+        end, ...)
+        if ok and res ~= nil then return res end
+    end
+    return nil
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 3. RESOLVE CLIENT GAME CONTROLLERS
+-- ══════════════════════════════════════════════════════════════════
+local function getControllers()
+    local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+    local client = ps and ps:FindFirstChild("Client")
+    local ctrlFolder = client and client:FindFirstChild("Controllers")
+    if not ctrlFolder then return nil, nil end
+
+    local fishingCtrl, throwCtrl = nil, nil
+    pcall(function()
+        local fObj = ctrlFolder:FindFirstChild("Fishing")
+        if fObj and fObj:IsA("ModuleScript") then fishingCtrl = require(fObj) end
+    end)
+    pcall(function()
+        local tcObj = ctrlFolder:FindFirstChild("ThrowCinematic")
+        if tcObj and tcObj:IsA("ModuleScript") then throwCtrl = require(tcObj) end
+    end)
+    return fishingCtrl, throwCtrl
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 4. PRESETS & COORDINATES
+-- ══════════════════════════════════════════════════════════════════
+local Presets = {
+    -- Islands / Major Areas
+    ["Spawn Main Pier"]            = Vector3.new(-1250.0, 21.0, 150.0),
+    ["World 1 -> Merchant Island"] = Vector3.new(-1744.1, 18.8, -155.5),
+    ["World 1 -> FathomCove"]      = Vector3.new(-677.0, 38.7, -187.3),
+    
+    -- NPCs & Shops
+    ["NPC_Sell (Jual Ikan)"]       = Vector3.new(-1226.8, 20.8, 144.6),
+    ["NPC_Rods (Toko Pancing)"]    = Vector3.new(-1277.1, 20.5, 152.0),
+    ["NPC_Baits (Toko Umpan)"]     = Vector3.new(-1180.9, 27.9, 137.3),
+    ["NPC_Upgrades (Upgrade)"]     = Vector3.new(-1256.6, 22.8, 159.9),
+    ["Rekin (Special NPC)"]        = Vector3.new(-1326.3, 18.6, 164.7),
+    ["NPC_Harvest (Harvest)"]      = Vector3.new(-1174.9, 21.7, 29.6),
+    ["NPC_Boat (Dock 1)"]          = Vector3.new(-1410.0, 20.2, 87.2),
+    ["NPC_Offline (Offline Net)"]  = Vector3.new(-1191.4, 20.5, 99.5),
+    ["NPC_Boat (Merchant Island)"] = Vector3.new(-1705.1, 20.2, -173.5),
+    ["NPC_Fathom (Fathom Cove)"]   = Vector3.new(-681.3, 21.2, -284.6),
+}
+
+local BaitList = {
+    "Worm", "Bread", "Shrimp", "Squid", "Golden Worm", "Magnet Bait",
+    "Glow Bait", "Enchanted Bait", "Deep Sea Squid", "Shadow Bait"
+}
+
+local RodList = {
+    "Starter Rod", "Bamboo Rod", "Fiberglass Rod", "Carbon Rod",
+    "Pro Angler Rod", "Deep Sea Rod", "Abyssal Rod", "Golden Rod"
+}
+
+-- ══════════════════════════════════════════════════════════════════
+-- 5. STATE SYSTEM
+-- ══════════════════════════════════════════════════════════════════
+local State = {
+    -- Auto Fishing
+    AutoFish            = false,
+    FishMode            = "Legit",     -- "Legit" (Aman / 100% Perfect) or "Instant" (Fast Farm)
+    InstantCatchDelay   = 0.35,
+    CastPower           = 0.85,
+    EquipRodAuto        = true,
+
+    -- Auto Sell
+    AutoSell            = false,
+    AutoSellInterval    = 15,
+    AutoSellOnCount     = 8,
+    LastSellTime        = 0,
+    TotalSoldCoins      = 0,
+
+    -- Teleport
+    SelectedLocation    = "Spawn Main Pier",
+
+    -- Auto Buy
+    SelectedBait        = "Worm",
+    BaitBuyAmount       = 10,
+    AutoBuyBait         = false,
+    SelectedRod         = "Starter Rod",
+
+    -- Rewards
+    AutoClaimRewards    = false,
+
+    -- Player & Utility
+    WalkSpeed           = 16,
+    JumpPower           = 50,
+    Noclip              = false,
+    WaterFloat          = false,
+    AntiAFK             = true,
+
+    -- Stats tracking
+    FishCaughtCount     = 0,
+    StatusParagraph     = nil,
+    StatsParagraph      = nil,
+}
+
+local LogBuffer = {}
+local function logMessage(msg)
+    local line = string.format("[%s] %s", os.date("%H:%M:%S"), tostring(msg))
+    print("[DeepFish] " .. line)
+    table.insert(LogBuffer, 1, line)
+    while #LogBuffer > 12 do
+        table.remove(LogBuffer)
+    end
+    if State.StatusParagraph and State.StatusParagraph.Set then
+        pcall(function()
+            State.StatusParagraph:Set({
+                Title = "Console / Activity Log",
+                Content = table.concat(LogBuffer, "\n")
+            })
+        end)
+    end
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 6. STANDALONE ZERO-DEPENDENCY GLASSMORPHIC UI ENGINE
+--    (Used if main.lua / UnionsalHub is not loaded in executor)
+-- ══════════════════════════════════════════════════════════════════
+local StandaloneUIEngine = {}
+do
+    local THEME = {
+        BgMain       = Color3.fromRGB(15, 12, 22),
+        BgSidebar    = Color3.fromRGB(12, 10, 18),
+        BgCard       = Color3.fromRGB(22, 17, 34),
+        Stroke       = Color3.fromRGB(44, 36, 62),
+        StrokeLight  = Color3.fromRGB(65, 52, 90),
+        AccentPurple = Color3.fromRGB(135, 65, 235),
+        AccentNeon   = Color3.fromRGB(175, 110, 255),
+        TextWhite    = Color3.fromRGB(255, 255, 255),
+        TextSec      = Color3.fromRGB(165, 155, 185),
+        TextMuted    = Color3.fromRGB(110, 100, 135),
+    }
+
+    local function createCorner(r, p)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, r)
+        c.Parent = p
+        return c
+    end
+
+    local function createStroke(col, th, p)
+        local s = Instance.new("UIStroke")
+        s.Color = col
+        s.Thickness = th or 1
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        s.Parent = p
+        return s
+    end
+
+    function StandaloneUIEngine:CreateWindow(cfg)
+        cfg = cfg or {}
+        local existingGui = CoreGui:FindFirstChild("Unionsal_DeepFish_Gui")
+        if existingGui then existingGui:Destroy() end
+
+        local ScreenGui = Instance.new("ScreenGui")
+        ScreenGui.Name = "Unionsal_DeepFish_Gui"
+        ScreenGui.ResetOnSpawn = false
+        pcall(function() if syn and syn.protect_gui then syn.protect_gui(ScreenGui) end end)
+        ScreenGui.Parent = CoreGui
+
+        local MainFrame = Instance.new("Frame")
+        MainFrame.Name = "MainFrame"
+        MainFrame.Size = UDim2.new(0, 680, 0, 440)
+        MainFrame.Position = UDim2.new(0.5, -340, 0.5, -220)
+        MainFrame.BackgroundColor3 = THEME.BgMain
+        MainFrame.BorderSizePixel = 0
+        MainFrame.ClipsDescendants = true
+        MainFrame.Parent = ScreenGui
+        createCorner(10, MainFrame)
+        createStroke(THEME.Stroke, 1, MainFrame)
+
+        -- Draggable Window
+        local dragging, dragInput, dragStart, startPos
+        MainFrame.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = MainFrame.Position
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then dragging = false end
+                end)
+            end
+        end)
+        MainFrame.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+                dragInput = input
+            end
+        end)
+        UserInputService.InputChanged:Connect(function(input)
+            if input == dragInput and dragging then
+                local delta = input.Position - dragStart
+                MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end)
+
+        -- Topbar
+        local Topbar = Instance.new("Frame")
+        Topbar.Size = UDim2.new(1, 0, 0, 42)
+        Topbar.BackgroundColor3 = THEME.BgSidebar
+        Topbar.BorderSizePixel = 0
+        Topbar.Parent = MainFrame
+        createCorner(10, Topbar)
+
+        local TopTitle = Instance.new("TextLabel")
+        TopTitle.Size = UDim2.new(0, 300, 1, 0)
+        TopTitle.Position = UDim2.new(0, 14, 0, 0)
+        TopTitle.BackgroundTransparency = 1
+        TopTitle.Font = Enum.Font.GothamBold
+        TopTitle.TextSize = 13
+        TopTitle.TextColor3 = THEME.TextWhite
+        TopTitle.TextXAlignment = Enum.TextXAlignment.Left
+        TopTitle.Text = "unionsal <font color='#AF6EFF'>• Deep Fish</font> <font color='#6E6487'>v1.5</font>"
+        TopTitle.RichText = true
+        TopTitle.Parent = Topbar
+
+        local CloseBtn = Instance.new("TextButton")
+        CloseBtn.Size = UDim2.new(0, 28, 0, 28)
+        CloseBtn.Position = UDim2.new(1, -34, 0, 7)
+        CloseBtn.BackgroundColor3 = THEME.BgCard
+        CloseBtn.Font = Enum.Font.GothamBold
+        CloseBtn.Text = "×"
+        CloseBtn.TextSize = 18
+        CloseBtn.TextColor3 = THEME.TextSec
+        CloseBtn.Parent = Topbar
+        createCorner(6, CloseBtn)
+        CloseBtn.MouseButton1Click:Connect(function() ScreenGui:Destroy() end)
+
+        local Sidebar = Instance.new("ScrollingFrame")
+        Sidebar.Size = UDim2.new(0, 160, 1, -48)
+        Sidebar.Position = UDim2.new(0, 6, 0, 45)
+        Sidebar.BackgroundColor3 = THEME.BgSidebar
+        Sidebar.BorderSizePixel = 0
+        Sidebar.ScrollBarThickness = 2
+        Sidebar.Parent = MainFrame
+        createCorner(8, Sidebar)
+
+        local SidebarLayout = Instance.new("UIListLayout")
+        SidebarLayout.Padding = UDim.new(0, 4)
+        SidebarLayout.Parent = Sidebar
+
+        local Container = Instance.new("Frame")
+        Container.Size = UDim2.new(1, -178, 1, -48)
+        Container.Position = UDim2.new(0, 172, 0, 45)
+        Container.BackgroundColor3 = THEME.BgMain
+        Container.BorderSizePixel = 0
+        Container.Parent = MainFrame
+        createCorner(8, Container)
+
+        local Tabs = {}
+        local WindowObj = {}
+
+        function WindowObj:Notify(notifCfg)
+            logMessage("[Notify] " .. tostring(notifCfg.Title or "") .. ": " .. tostring(notifCfg.Content or ""))
+        end
+
+        function WindowObj:CreateTab(name, icon, category)
+            local TabBtn = Instance.new("TextButton")
+            TabBtn.Size = UDim2.new(1, -12, 0, 32)
+            TabBtn.BackgroundColor3 = THEME.BgCard
+            TabBtn.BackgroundTransparency = 0.5
+            TabBtn.Font = Enum.Font.GothamMedium
+            TabBtn.Text = "  " .. name
+            TabBtn.TextSize = 11
+            TabBtn.TextColor3 = THEME.TextSec
+            TabBtn.TextXAlignment = Enum.TextXAlignment.Left
+            TabBtn.Parent = Sidebar
+            createCorner(6, TabBtn)
+
+            local TabPage = Instance.new("ScrollingFrame")
+            TabPage.Size = UDim2.new(1, 0, 1, 0)
+            TabPage.BackgroundTransparency = 1
+            TabPage.ScrollBarThickness = 3
+            TabPage.Visible = false
+            TabPage.Parent = Container
+
+            local PageLayout = Instance.new("UIListLayout")
+            PageLayout.Padding = UDim.new(0, 6)
+            PageLayout.Parent = TabPage
+
+            local PagePad = Instance.new("UIPadding")
+            PagePad.PaddingTop = UDim.new(0, 4)
+            PagePad.PaddingLeft = UDim.new(0, 4)
+            PagePad.PaddingRight = UDim.new(0, 8)
+            PagePad.PaddingBottom = UDim.new(0, 8)
+            PagePad.Parent = TabPage
+
+            PageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+                TabPage.CanvasSize = UDim2.new(0, 0, 0, PageLayout.AbsoluteContentSize.Y + 20)
+            end)
+
+            local function selectTab()
+                for _, t in pairs(Tabs) do
+                    t.Page.Visible = false
+                    t.Btn.BackgroundColor3 = THEME.BgCard
+                    t.Btn.TextColor3 = THEME.TextSec
+                    t.Btn.BackgroundTransparency = 0.5
+                end
+                TabPage.Visible = true
+                TabBtn.BackgroundColor3 = THEME.AccentPurple
+                TabBtn.TextColor3 = THEME.TextWhite
+                TabBtn.BackgroundTransparency = 0
+            end
+
+            TabBtn.MouseButton1Click:Connect(selectTab)
+            local TabObj = { Btn = TabBtn, Page = TabPage }
+
+            function TabObj:CreateSection(secName)
+                local SecLabel = Instance.new("TextLabel")
+                SecLabel.Size = UDim2.new(1, 0, 0, 24)
+                SecLabel.BackgroundTransparency = 1
+                SecLabel.Font = Enum.Font.GothamBold
+                SecLabel.Text = secName:upper()
+                SecLabel.TextSize = 10
+                SecLabel.TextColor3 = THEME.AccentNeon
+                SecLabel.TextXAlignment = Enum.TextXAlignment.Left
+                SecLabel.Parent = TabPage
+            end
+
+            function TabObj:CreateParagraph(pCfg)
+                pCfg = pCfg or {}
+                local Card = Instance.new("Frame")
+                Card.Size = UDim2.new(1, 0, 0, 56)
+                Card.BackgroundColor3 = THEME.BgCard
+                Card.Parent = TabPage
+                createCorner(6, Card)
+
+                local Title = Instance.new("TextLabel")
+                Title.Size = UDim2.new(1, -16, 0, 18)
+                Title.Position = UDim2.new(0, 8, 0, 6)
+                Title.BackgroundTransparency = 1
+                Title.Font = Enum.Font.GothamBold
+                Title.Text = pCfg.Title or "Info"
+                Title.TextSize = 12
+                Title.TextColor3 = THEME.TextWhite
+                Title.TextXAlignment = Enum.TextXAlignment.Left
+                Title.Parent = Card
+
+                local Content = Instance.new("TextLabel")
+                Content.Size = UDim2.new(1, -16, 0, 26)
+                Content.Position = UDim2.new(0, 8, 0, 24)
+                Content.BackgroundTransparency = 1
+                Content.Font = Enum.Font.Gotham
+                Content.Text = pCfg.Content or ""
+                Content.TextSize = 11
+                Content.TextColor3 = THEME.TextSec
+                Content.TextWrapped = true
+                Content.TextXAlignment = Enum.TextXAlignment.Left
+                Content.Parent = Card
+
+                local PObj = {}
+                function PObj:Set(newCfg)
+                    if newCfg.Title then Title.Text = newCfg.Title end
+                    if newCfg.Content then
+                        Content.Text = newCfg.Content
+                        local textHeight = string.len(newCfg.Content) > 60 and 42 or 26
+                        Card.Size = UDim2.new(1, 0, 0, 24 + textHeight + 8)
+                        Content.Size = UDim2.new(1, -16, 0, textHeight)
+                    end
+                end
+                return PObj
+            end
+
+            function TabObj:CreateToggle(tCfg)
+                tCfg = tCfg or {}
+                local val = tCfg.CurrentValue or false
+
+                local Card = Instance.new("Frame")
+                Card.Size = UDim2.new(1, 0, 0, 38)
+                Card.BackgroundColor3 = THEME.BgCard
+                Card.Parent = TabPage
+                createCorner(6, Card)
+
+                local Title = Instance.new("TextLabel")
+                Title.Size = UDim2.new(1, -60, 1, 0)
+                Title.Position = UDim2.new(0, 10, 0, 0)
+                Title.BackgroundTransparency = 1
+                Title.Font = Enum.Font.GothamMedium
+                Title.Text = tCfg.Name or "Toggle"
+                Title.TextSize = 12
+                Title.TextColor3 = THEME.TextWhite
+                Title.TextXAlignment = Enum.TextXAlignment.Left
+                Title.Parent = Card
+
+                local Switch = Instance.new("TextButton")
+                Switch.Size = UDim2.new(0, 38, 0, 20)
+                Switch.Position = UDim2.new(1, -48, 0.5, -10)
+                Switch.BackgroundColor3 = val and THEME.AccentPurple or THEME.Stroke
+                Switch.Text = ""
+                Switch.Parent = Card
+                createCorner(10, Switch)
+
+                local Knob = Instance.new("Frame")
+                Knob.Size = UDim2.new(0, 14, 0, 14)
+                Knob.Position = val and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+                Knob.BackgroundColor3 = THEME.TextWhite
+                Knob.Parent = Switch
+                createCorner(7, Knob)
+
+                local function setVal(nVal)
+                    val = nVal
+                    Switch.BackgroundColor3 = val and THEME.AccentPurple or THEME.Stroke
+                    Knob.Position = val and UDim2.new(1, -17, 0.5, -7) or UDim2.new(0, 3, 0.5, -7)
+                    if tCfg.Callback then pcall(tCfg.Callback, val) end
+                end
+
+                Switch.MouseButton1Click:Connect(function() setVal(not val) end)
+                local ToggleObj = {}
+                function ToggleObj:Set(nVal) setVal(nVal) end
+                return ToggleObj
+            end
+
+            function TabObj:CreateButton(bCfg)
+                bCfg = bCfg or {}
+                local Btn = Instance.new("TextButton")
+                Btn.Size = UDim2.new(1, 0, 0, 34)
+                Btn.BackgroundColor3 = THEME.BgCard
+                Btn.Font = Enum.Font.GothamMedium
+                Btn.Text = bCfg.Name or "Button"
+                Btn.TextSize = 12
+                Btn.TextColor3 = THEME.TextWhite
+                Btn.Parent = TabPage
+                createCorner(6, Btn)
+
+                Btn.MouseButton1Click:Connect(function()
+                    Btn.BackgroundColor3 = THEME.AccentPurple
+                    task.delay(0.15, function() Btn.BackgroundColor3 = THEME.BgCard end)
+                    if bCfg.Callback then pcall(bCfg.Callback) end
+                end)
+            end
+
+            function TabObj:CreateSlider(sCfg)
+                sCfg = sCfg or {}
+                local minVal = (sCfg.Range and sCfg.Range[1]) or 0
+                local maxVal = (sCfg.Range and sCfg.Range[2]) or 100
+                local inc = sCfg.Increment or 1
+                local curVal = sCfg.CurrentValue or minVal
+
+                local Card = Instance.new("Frame")
+                Card.Size = UDim2.new(1, 0, 0, 48)
+                Card.BackgroundColor3 = THEME.BgCard
+                Card.Parent = TabPage
+                createCorner(6, Card)
+
+                local Title = Instance.new("TextLabel")
+                Title.Size = UDim2.new(1, -70, 0, 20)
+                Title.Position = UDim2.new(0, 10, 0, 4)
+                Title.BackgroundTransparency = 1
+                Title.Font = Enum.Font.GothamMedium
+                Title.Text = sCfg.Name or "Slider"
+                Title.TextSize = 12
+                Title.TextColor3 = THEME.TextWhite
+                Title.TextXAlignment = Enum.TextXAlignment.Left
+                Title.Parent = Card
+
+                local ValLabel = Instance.new("TextLabel")
+                ValLabel.Size = UDim2.new(0, 50, 0, 20)
+                ValLabel.Position = UDim2.new(1, -60, 0, 4)
+                ValLabel.BackgroundTransparency = 1
+                ValLabel.Font = Enum.Font.GothamBold
+                ValLabel.Text = tostring(curVal)
+                ValLabel.TextSize = 12
+                ValLabel.TextColor3 = THEME.AccentNeon
+                ValLabel.TextXAlignment = Enum.TextXAlignment.Right
+                ValLabel.Parent = Card
+
+                local Bar = Instance.new("Frame")
+                Bar.Size = UDim2.new(1, -20, 0, 6)
+                Bar.Position = UDim2.new(0, 10, 0, 32)
+                Bar.BackgroundColor3 = THEME.Stroke
+                Bar.Parent = Card
+                createCorner(3, Bar)
+
+                local Fill = Instance.new("Frame")
+                local pct = math.clamp((curVal - minVal) / (maxVal - minVal), 0, 1)
+                Fill.Size = UDim2.new(pct, 0, 1, 0)
+                Fill.BackgroundColor3 = THEME.AccentPurple
+                Fill.Parent = Bar
+                createCorner(3, Fill)
+
+                local sliding = false
+                local function updateSlider(input)
+                    local barPos = Bar.AbsolutePosition.X
+                    local barWidth = Bar.AbsoluteSize.X
+                    local mouseX = input.Position.X
+                    local ratio = math.clamp((mouseX - barPos) / barWidth, 0, 1)
+                    local val = minVal + (maxVal - minVal) * ratio
+                    val = math.floor(val / inc + 0.5) * inc
+                    curVal = val
+                    ValLabel.Text = tostring(curVal)
+                    Fill.Size = UDim2.new(math.clamp((curVal - minVal) / (maxVal - minVal), 0, 1), 0, 1, 0)
+                    if sCfg.Callback then pcall(sCfg.Callback, curVal) end
+                end
+
+                Bar.InputBegan:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                        sliding = true
+                        updateSlider(input)
+                    end
+                end)
+                UserInputService.InputEnded:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                        sliding = false
+                    end
+                end)
+                UserInputService.InputChanged:Connect(function(input)
+                    if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                        updateSlider(input)
+                    end
+                end)
+
+                local SliderObj = {}
+                function SliderObj:Set(nVal)
+                    curVal = math.clamp(nVal, minVal, maxVal)
+                    ValLabel.Text = tostring(curVal)
+                    Fill.Size = UDim2.new((curVal - minVal) / (maxVal - minVal), 0, 1, 0)
+                    if sCfg.Callback then pcall(sCfg.Callback, curVal) end
+                end
+                return SliderObj
+            end
+
+            function TabObj:CreateDropdown(dCfg)
+                dCfg = dCfg or {}
+                local options = dCfg.Options or {}
+                local curOpt = dCfg.CurrentOption or (options[1] or "None")
+
+                local Card = Instance.new("Frame")
+                Card.Size = UDim2.new(1, 0, 0, 40)
+                Card.BackgroundColor3 = THEME.BgCard
+                Card.ClipsDescendants = true
+                Card.Parent = TabPage
+                createCorner(6, Card)
+
+                local Title = Instance.new("TextLabel")
+                Title.Size = UDim2.new(0.5, 0, 0, 40)
+                Title.Position = UDim2.new(0, 10, 0, 0)
+                Title.BackgroundTransparency = 1
+                Title.Font = Enum.Font.GothamMedium
+                Title.Text = dCfg.Name or "Dropdown"
+                Title.TextSize = 12
+                Title.TextColor3 = THEME.TextWhite
+                Title.TextXAlignment = Enum.TextXAlignment.Left
+                Title.Parent = Card
+
+                local MainBtn = Instance.new("TextButton")
+                MainBtn.Size = UDim2.new(0.48, -10, 0, 26)
+                MainBtn.Position = UDim2.new(0.52, 0, 0, 7)
+                MainBtn.BackgroundColor3 = THEME.BgSidebar
+                MainBtn.Font = Enum.Font.Gotham
+                MainBtn.Text = tostring(curOpt) .. " ▼"
+                MainBtn.TextSize = 11
+                MainBtn.TextColor3 = THEME.AccentNeon
+                MainBtn.Parent = Card
+                createCorner(4, MainBtn)
+
+                local ListFrame = Instance.new("ScrollingFrame")
+                ListFrame.Size = UDim2.new(1, -20, 0, 100)
+                ListFrame.Position = UDim2.new(0, 10, 0, 42)
+                ListFrame.BackgroundTransparency = 1
+                ListFrame.ScrollBarThickness = 2
+                ListFrame.Parent = Card
+
+                local ListLayout = Instance.new("UIListLayout")
+                ListLayout.Padding = UDim.new(0, 2)
+                ListLayout.Parent = ListFrame
+
+                local isOpen = false
+                local function toggleDropdown()
+                    isOpen = not isOpen
+                    if isOpen then
+                        local neededH = math.min(42 + (#options * 24) + 6, 150)
+                        ListFrame.Size = UDim2.new(1, -20, 0, neededH - 44)
+                        ListFrame.CanvasSize = UDim2.new(0, 0, 0, #options * 24)
+                        Card.Size = UDim2.new(1, 0, 0, neededH)
+                        MainBtn.Text = tostring(curOpt) .. " ▲"
+                    else
+                        Card.Size = UDim2.new(1, 0, 0, 40)
+                        MainBtn.Text = tostring(curOpt) .. " ▼"
+                    end
+                end
+
+                MainBtn.MouseButton1Click:Connect(toggleDropdown)
+
+                for _, opt in ipairs(options) do
+                    local OptBtn = Instance.new("TextButton")
+                    OptBtn.Size = UDim2.new(1, 0, 0, 22)
+                    OptBtn.BackgroundColor3 = THEME.BgSidebar
+                    OptBtn.Font = Enum.Font.Gotham
+                    OptBtn.Text = tostring(opt)
+                    OptBtn.TextSize = 11
+                    OptBtn.TextColor3 = (opt == curOpt) and THEME.AccentNeon or THEME.TextSec
+                    OptBtn.Parent = ListFrame
+                    createCorner(4, OptBtn)
+
+                    OptBtn.MouseButton1Click:Connect(function()
+                        curOpt = opt
+                        MainBtn.Text = tostring(curOpt) .. " ▼"
+                        toggleDropdown()
+                        if dCfg.Callback then pcall(dCfg.Callback, curOpt) end
+                    end)
+                end
+
+                local DropdownObj = {}
+                function DropdownObj:Set(nOpt)
+                    curOpt = nOpt
+                    MainBtn.Text = tostring(curOpt) .. " ▼"
+                    if dCfg.Callback then pcall(dCfg.Callback, curOpt) end
+                end
+                return DropdownObj
+            end
+
+            function TabObj:CreateInput(iCfg)
+                iCfg = iCfg or {}
+                local Card = Instance.new("Frame")
+                Card.Size = UDim2.new(1, 0, 0, 42)
+                Card.BackgroundColor3 = THEME.BgCard
+                Card.Parent = TabPage
+                createCorner(6, Card)
+
+                local Title = Instance.new("TextLabel")
+                Title.Size = UDim2.new(0.45, 0, 1, 0)
+                Title.Position = UDim2.new(0, 10, 0, 0)
+                Title.BackgroundTransparency = 1
+                Title.Font = Enum.Font.GothamMedium
+                Title.Text = iCfg.Name or "Input"
+                Title.TextSize = 12
+                Title.TextColor3 = THEME.TextWhite
+                Title.TextXAlignment = Enum.TextXAlignment.Left
+                Title.Parent = Card
+
+                local Box = Instance.new("TextBox")
+                Box.Size = UDim2.new(0.53, -10, 0, 26)
+                Box.Position = UDim2.new(0.47, 0, 0, 8)
+                Box.BackgroundColor3 = THEME.BgSidebar
+                Box.Font = Enum.Font.Gotham
+                Box.PlaceholderText = iCfg.PlaceholderText or "Ketik..."
+                Box.PlaceholderColor3 = THEME.TextMuted
+                Box.Text = ""
+                Box.TextSize = 11
+                Box.TextColor3 = THEME.TextWhite
+                Box.ClearTextOnFocus = false
+                Box.Parent = Card
+                createCorner(4, Box)
+
+                Box.FocusLost:Connect(function(enter)
+                    if enter and iCfg.Callback then pcall(iCfg.Callback, Box.Text) end
+                end)
+            end
+
+            table.insert(Tabs, TabObj)
+            if #Tabs == 1 then selectTab() end
+            return TabObj
+        end
+        return WindowObj
+    end
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 7. LOAD UI FRAMEWORK (UNIONSAL HUB OR STANDALONE ENGINE)
 -- ══════════════════════════════════════════════════════════════════
 local Unionsal = getgenv().UnionsalHub or getgenv().NemesisHub
 if not Unionsal or type(Unionsal.CreateWindow) ~= "function" then
     local okLocal, resLocal = pcall(function()
-        return loadstring(readfile("main.lua"))()
+        if readfile and isfile and isfile("main.lua") then
+            return loadstring(readfile("main.lua"))()
+        end
     end)
     if okLocal and resLocal and type(resLocal.CreateWindow) == "function" then
         Unionsal = resLocal
@@ -28,356 +842,194 @@ if not Unionsal or type(Unionsal.CreateWindow) ~= "function" then
         if okWeb and resWeb and type(resWeb.CreateWindow) == "function" then
             Unionsal = resWeb
         else
-            warn("[Unionsal Hub] Gagal memuat main.lua")
-            return
+            Unionsal = StandaloneUIEngine
         end
     end
 end
 
 -- ══════════════════════════════════════════════════════════════════
--- 2. ROBLOX CORE SERVICES & PLAYER RESOLVER
+-- 8. CORE LOGIC: FISHING AUTOMATION (WARP + CONTROLLERS)
 -- ══════════════════════════════════════════════════════════════════
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local TweenService      = game:GetService("TweenService")
-local UserInputService  = game:GetService("UserInputService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualUser       = game:GetService("VirtualUser")
-
-local LocalPlayer = Players.LocalPlayer
-
-local VirtualInputManager = nil
-pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
-
-local function getCharacter()
-    return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-end
-
-local function getRootPart()
+local function equipFishingRod()
     local char = getCharacter()
-    return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char.PrimaryPart)
-end
+    if not char then return nil end
 
-local function getHumanoid()
-    local char = getCharacter()
-    return char and char:FindFirstChildOfClass("Humanoid")
-end
-
--- ══════════════════════════════════════════════════════════════════
--- 3. NETWORK REMOTES RESOLVER (DEEP FISH ARCHITECTURE)
--- ══════════════════════════════════════════════════════════════════
-local Remotes = {
-    Events = {},
-    Functions = {},
-}
-
-local function initRemotes()
-    local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
-    if eventsFolder then
-        local re = eventsFolder:FindFirstChild("RemoteEvents")
-        if re then
-            for _, item in ipairs(re:GetChildren()) do
-                if item:IsA("RemoteEvent") then
-                    Remotes.Events[item.Name] = item
-                end
-            end
-        end
-
-        local rf = eventsFolder:FindFirstChild("RemoteFunctions")
-        if rf then
-            for _, item in ipairs(rf:GetChildren()) do
-                if item:IsA("RemoteFunction") then
-                    Remotes.Functions[item.Name] = item
-                end
-            end
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") and (item.Name:lower():find("rod") or item.Name:lower():find("pancing")) then
+            return item
         end
     end
-
-    -- Fallback scan di seluruh ReplicatedStorage
-    for _, desc in ipairs(ReplicatedStorage:GetDescendants()) do
-        if desc:IsA("RemoteEvent") and not Remotes.Events[desc.Name] then
-            Remotes.Events[desc.Name] = desc
-        elseif desc:IsA("RemoteFunction") and not Remotes.Functions[desc.Name] then
-            Remotes.Functions[desc.Name] = desc
-        end
-    end
-end
-pcall(initRemotes)
-
-local function fireEvent(name, ...)
-    local re = Remotes.Events[name] or (ReplicatedStorage:FindFirstChild("Events") and ReplicatedStorage.Events:FindFirstChild("RemoteEvents") and ReplicatedStorage.Events.RemoteEvents:FindFirstChild(name))
-    if re and re:IsA("RemoteEvent") then
-        local ok, err = pcall(function(...)
-            re:FireServer(...)
-        end, ...)
-        return ok
-    end
-    return false
-end
-
-local function invokeFunction(name, ...)
-    local rf = Remotes.Functions[name] or (ReplicatedStorage:FindFirstChild("Events") and ReplicatedStorage.Events:FindFirstChild("RemoteFunctions") and ReplicatedStorage.Events.RemoteFunctions:FindFirstChild(name))
-    if rf and rf:IsA("RemoteFunction") then
-        local ok, res = pcall(function(...)
-            return rf:InvokeServer(...)
-        end, ...)
-        if ok then return res end
-    end
-    return nil
-end
-
--- ══════════════════════════════════════════════════════════════════
--- 4. PRESETS & COORDINATES REGISTRY (HASIL RECON WORKSPACE)
--- ══════════════════════════════════════════════════════════════════
-local Presets = {
-    -- Pulau & Area
-    ["Merchant Island"]     = Vector3.new(-1744.1, 18.8, -155.5),
-    ["Fathom Cove"]         = Vector3.new(-677.0, 38.7, -187.3),
-    ["Spawn Main Pier"]     = Vector3.new(-1250.0, 21.0, 150.0),
-
-    -- NPC & Toko Interaktif
-    ["NPC_Sell"]            = Vector3.new(-1226.8, 20.8, 144.6), -- Toko Jual Ikan
-    ["NPC_Rods"]            = Vector3.new(-1277.1, 20.5, 152.0), -- Toko Pancing
-    ["NPC_Baits"]           = Vector3.new(-1180.9, 27.9, 137.3), -- Toko Umpan
-    ["NPC_Upgrades"]        = Vector3.new(-1256.6, 22.8, 159.9), -- Upgrade
-    ["Rekin"]               = Vector3.new(-1326.3, 18.6, 164.7), -- Mutation Dealer
-    ["NPC_Boat"]            = Vector3.new(-1410.0, 20.2, 87.2),  -- Spawn Kapal Utama
-    ["NPC_Boat_Merchant"]   = Vector3.new(-1705.1, 20.2, -173.5), -- Kapal Merchant
-    ["NPC_Offline"]         = Vector3.new(-1191.4, 20.5, 99.5),  -- Offline Income
-    ["NPC_Fathom"]          = Vector3.new(-681.3, 21.2, -284.6), -- Quest Fathom
-    ["NPC_Harvest"]         = Vector3.new(-1174.9, 21.7, 29.6),  -- Harvest NPC
-}
-
--- ══════════════════════════════════════════════════════════════════
--- 5. STATE REGISTRY
--- ══════════════════════════════════════════════════════════════════
-local State = {
-    -- Auto Fishing
-    AutoFish            = false,
-    FishMode            = "Instant", -- "Instant" (Fast Farm / Silent) atau "Legit" (Animated & CatchFight)
-    CastDelay           = 0.4,
-    AutoEquipRod        = true,
-    CurrentThrowId      = nil,
-    IsFishingActive     = false,
-
-    -- Auto Sell
-    AutoSell            = false,
-    AutoSellBagFull     = true,
-    SellInterval        = 30,
-    LastSellTime        = 0,
-
-    -- Auto Buy & Upgrades
-    AutoBuyBait         = false,
-    BaitType            = "Worm",
-    AutoUpgradeCapacity = false,
-    AutoUpgradeSpeed    = false,
-
-    -- Auto Rewards
-    AutoDailyRewards    = false,
-    AutoPlaytimeGift    = false,
-    AutoStreak          = false,
-
-    -- Character & Utilities
-    WalkSpeed           = 16,
-    JumpPower           = 50,
-    Noclip              = false,
-    Fly                 = false,
-    FlySpeed            = 60,
-    WaterWalk           = false,
-    AntiAFK             = true,
-
-    -- Activity Logger
-    StatusParagraph     = nil,
-}
-
-local function logMessage(msg)
-    local timestamp = os.date("%H:%M:%S")
-    local line = string.format("[%s] %s", timestamp, msg)
-    print(line)
-    if State.StatusParagraph and type(State.StatusParagraph.Set) == "function" then
-        pcall(function()
-            State.StatusParagraph:Set({
-                Title = "Log Aktivitas Deep Fish",
-                Content = line
-            })
-        end)
-    end
-end
-
--- ══════════════════════════════════════════════════════════════════
--- 6. DATA & CURRENCY RESOLVER
--- ══════════════════════════════════════════════════════════════════
-local function getCoins()
-    local ls = LocalPlayer:FindFirstChild("leaderstats")
-    if ls then
-        local c = ls:FindFirstChild("Coins") or ls:FindFirstChild("Gold") or ls:FindFirstChild("Cash")
-        if c then return tonumber(c.Value) or 0, tostring(c.Value) end
-    end
-    -- Cek Replica Profile Data jika ada
-    local profileData = LocalPlayer:FindFirstChild("Profile")
-    if profileData then
-        local coins = profileData:FindFirstChild("Coins")
-        if coins then return tonumber(coins.Value) or 0, tostring(coins.Value) end
-    end
-    return 0, "0"
-end
-
-local function getFishCount()
-    local ls = LocalPlayer:FindFirstChild("leaderstats")
-    if ls then
-        local f = ls:FindFirstChild("Fish") or ls:FindFirstChild("Capacity")
-        if f then return tostring(f.Value) end
-    end
-    return "0"
-end
-
--- ══════════════════════════════════════════════════════════════════
--- 7. ROD & BAIT EQUIPPERS
--- ══════════════════════════════════════════════════════════════════
-local function getEquippedRod()
-    local char = LocalPlayer.Character
-    if char then
-        for _, item in ipairs(char:GetChildren()) do
-            if item:IsA("Tool") and (item.Name:lower():find("rod") or item.Name:lower():find("pole")) then
-                return item
-            end
-        end
-    end
-    return nil
-end
-
-local function equipBestRod()
-    local currentRod = getEquippedRod()
-    if currentRod then return currentRod end
 
     local bp = LocalPlayer:FindFirstChild("Backpack")
-    local hum = getHumanoid()
-    if bp and hum then
+    if bp then
         for _, item in ipairs(bp:GetChildren()) do
-            if item:IsA("Tool") and (item.Name:lower():find("rod") or item.Name:lower():find("pole")) then
-                hum:EquipTool(item)
-                task.wait(0.15)
+            if item:IsA("Tool") and (item.Name:lower():find("rod") or item.Name:lower():find("pancing")) then
+                local hum = getHumanoid()
+                if hum then
+                    hum:EquipTool(item)
+                else
+                    item.Parent = char
+                end
                 return item
             end
         end
     end
+
+    -- Panggil remote EquipTool jika belum pegang
+    pcall(function()
+        fireClientEvent("EquipTool", true, "Starter Rod")
+    end)
     return nil
 end
 
--- ══════════════════════════════════════════════════════════════════
--- 8. AUTO FISHING ENGINE (INSTANT & LEGIT MODES)
--- ══════════════════════════════════════════════════════════════════
-local function performInstantFish()
-    if State.AutoEquipRod then
-        equipBestRod()
+-- ── MODE 1: LEGIT AUTO FISH (NATIVE CONTROLLER + 100% PERFECT WIN) ───
+-- Menggunakan sistem AutoFishing bawaan game + auto complete minigame tarikan 100%
+local function setupLegitAutoFishing(enable)
+    local fishingCtrl, throwCtrl = getControllers()
+    if not fishingCtrl then
+        logMessage("Controller Fishing tidak ditemukan di PlayerScripts.")
+        return
     end
 
-    local hrp = getRootPart()
-    if not hrp then return end
+    -- Bypass pembatasan area agar bisa mancing di mana saja
+    pcall(function()
+        fishingCtrl.CanThrow = true
+    end)
 
-    -- 1. Cast Rod (Lempar Kail)
-    local throwPower = 100
-    local reqId = math.random(1000, 999999)
-    fireEvent("ThrowRod", true, throwPower, reqId)
-    fireEvent("Fishing", true)
-
-    task.wait(0.25)
-
-    -- 2. Hook & Instant Catch (Skip Minigame)
-    local catchThrowId = reqId
-    fireEvent("FishHooked", true, catchThrowId)
-    task.wait(0.15)
-    fireEvent("FishCaught", true, catchThrowId, { 1 }, true)
-    fireEvent("ReelBait", true)
-
-    logMessage("Instant Catch: Kail ditarik sempurna!")
+    local autoFishing = rawget(fishingCtrl, "AutoFishing")
+    if autoFishing and autoFishing.SetOn then
+        autoFishing:SetOn(enable)
+        logMessage(string.format("Native AutoFishing: %s", enable and "ON" or "OFF"))
+    else
+        logMessage("AutoFishing module internal tidak ditemukan.")
+    end
 end
 
-local function performLegitFish()
-    local rod = equipBestRod()
-    if rod and rod:IsA("Tool") then
-        rod:Activate()
-    else
-        local hrp = getRootPart()
-        if hrp then
-            fireEvent("ThrowRod", true, 80, math.random(1000, 999999))
+-- Heartbeat loop untuk menyelesaikan CatchMinigame dengan 100% Perfect Win
+RunService.Heartbeat:Connect(function()
+    if State.AutoFish and State.FishMode == "Legit" then
+        local _, throwCtrl = getControllers()
+        if throwCtrl and throwCtrl.Sub and throwCtrl.Sub.CatchMinigame then
+            local mg = throwCtrl.Sub.CatchMinigame
+            if mg:IsActive() then
+                -- Selesaikan minigame tarikan seketika dengan status WIN (100% Perfect)
+                pcall(function()
+                    mg:Finish(true)
+                end)
+            end
         end
     end
+end)
 
-    -- Menunggu ikan hook secara wajar
-    local hookTimeout = 5
-    local startWait = tick()
-    while State.AutoFish and (tick() - startWait < hookTimeout) do
-        task.wait(0.2)
-    end
+-- ── MODE 2: INSTANT / FAST FARM (DIRECT WARP NETWORKING) ────────
+local instantFishBusy = false
+local function runInstantFishStep()
+    if instantFishBusy then return end
+    instantFishBusy = true
 
-    -- Selesaikan minigame secara mulus (Perfect catch)
-    fireEvent("FishCaught", true, State.CurrentThrowId or 1, { 1 }, false)
-    fireEvent("ReelBait", false)
-    logMessage("Legit Catch: Mini-game diselesaikan (Perfect)!")
-end
+    task.spawn(function()
+        pcall(function()
+            if State.EquipRodAuto then equipFishingRod() end
 
--- Listener otomatis jika server mengirimkan FishHooked
-pcall(function()
-    local hookEvent = Remotes.Events["FishHooked"]
-    if hookEvent and hookEvent:IsA("RemoteEvent") then
-        hookEvent.OnClientEvent:Connect(function(throwId, ...)
-            State.CurrentThrowId = throwId
-            if State.AutoFish and State.FishMode == "Instant" then
-                task.wait(0.08)
-                fireEvent("FishCaught", true, throwId, { 1 }, true)
-                fireEvent("ReelBait", true)
+            local fishingCtrl, throwCtrl = getControllers()
+            if fishingCtrl then
+                fishingCtrl.CanThrow = true
+            end
+
+            -- 1. Lempar Kail (ThrowRod) via WARP
+            local reqId = math.random(100000, 999999)
+            fireClientEvent("ThrowRod", true, State.CastPower or 0.85, reqId)
+
+            -- Tunggu delay sebentar (skip fight/reeling cinematic)
+            task.wait(State.InstantCatchDelay or 0.35)
+
+            -- 2. Ambil ThrowId aktif dari throw controller jika ada
+            local throwId = (throwCtrl and throwCtrl.ThrowId) or reqId
+
+            -- 3. Eksekusi remote FishCaught langsung via WARP
+            fireClientEvent("FishCaught", true, throwId, { 1 }, true)
+
+            -- 4. Reset kail
+            fireClientEvent("ReelBait", true, false)
+
+            if throwCtrl and throwCtrl.Active then
+                pcall(function() throwCtrl:EndImmediate() end)
+            end
+
+            State.FishCaughtCount = State.FishCaughtCount + 1
+            logMessage(string.format("Instant Catch #%d berhasil!", State.FishCaughtCount))
+
+            -- Auto Sell saat counter mencapai batas
+            if State.AutoSell and (State.FishCaughtCount % (State.AutoSellOnCount or 8) == 0) then
+                task.spawn(function()
+                    pcall(sellAllFishRemote)
+                end)
             end
         end)
-    end
-end)
-
--- Main Fishing Loop
-task.spawn(function()
-    while true do
-        if State.AutoFish then
-            pcall(function()
-                if State.FishMode == "Instant" then
-                    performInstantFish()
-                else
-                    performLegitFish()
-                end
-            end)
-
-            task.wait(State.CastDelay or 0.5)
-        else
-            task.wait(0.4)
-        end
-    end
-end)
-
--- ══════════════════════════════════════════════════════════════════
--- 9. AUTO SELL ALL (REMOTE INVOKE)
--- ══════════════════════════════════════════════════════════════════
-local function executeSellAll()
-    logMessage("Menjalankan Sell All ikan dari jarak jauh...")
-    local ok1 = pcall(function()
-        invokeFunction("SellAll", 5, "Fish")
+        task.wait(0.5)
+        instantFishBusy = false
     end)
-    local ok2 = pcall(function()
-        invokeFunction("SellAll")
-    end)
-    if ok1 or ok2 then
-        logMessage("Semua ikan di tas berhasil terjual!")
-        return true
-    end
-    logMessage("Gagal memanggil remote SellAll.")
-    return false
 end
 
--- Auto Sell Loop (Berdasarkan Waktu & Tas Penuh)
+-- Main Auto Fishing Switcher
+local function setAutoFish(enable)
+    State.AutoFish = enable
+    if enable then
+        if State.EquipRodAuto then equipFishingRod() end
+        if State.FishMode == "Legit" then
+            setupLegitAutoFishing(true)
+            logMessage("Auto Fish Aktif [Mode: Legit 100% Perfect Catch]")
+        else
+            setupLegitAutoFishing(false)
+            logMessage("Auto Fish Aktif [Mode: Instant Fast Farm]")
+        end
+    else
+        setupLegitAutoFishing(false)
+        logMessage("Auto Fish Dinonaktifkan.")
+    end
+end
+
 task.spawn(function()
     while true do
-        if State.AutoSell then
-            local now = tick()
-            if (now - State.LastSellTime) >= (State.SellInterval or 30) then
-                State.LastSellTime = now
-                executeSellAll()
+        if State.AutoFish and State.FishMode == "Instant" then
+            runInstantFishStep()
+        end
+        task.wait(0.2)
+    end
+end)
+
+-- ══════════════════════════════════════════════════════════════════
+-- 9. CORE LOGIC: REMOTE AUTO SELL ALL (WARP INVOKE)
+-- ══════════════════════════════════════════════════════════════════
+function sellAllFishRemote()
+    local result = invokeClientRPC("SellAll", 5, "Fish", nil)
+    local success = false
+
+    if result and type(result) == "table" and result.Amount then
+        success = true
+        State.TotalSoldCoins = State.TotalSoldCoins + (result.Value or 0)
+        logMessage(string.format("Berhasil jual %d ikan! Pendapatan: +%s koin", result.Amount, tostring(result.Value or 0)))
+    else
+        -- Fallback invoke bentuk lain
+        local res2 = invokeClientRPC("SellAll", "Fish") or invokeClientRPC("SellAll")
+        if res2 ~= nil then
+            success = true
+            logMessage("Remote SellAll berhasil dipanggil!")
+        else
+            logMessage("Remote SellAll dipanggil (menunggu respon server).")
+        end
+    end
+
+    State.LastSellTime = tick()
+    return success
+end
+
+-- Auto Sell Timer Loop
+task.spawn(function()
+    while true do
+        if State.AutoSell and State.AutoSellInterval and State.AutoSellInterval > 0 then
+            if tick() - State.LastSellTime >= State.AutoSellInterval then
+                pcall(sellAllFishRemote)
             end
         end
         task.wait(2)
@@ -385,434 +1037,529 @@ task.spawn(function()
 end)
 
 -- ══════════════════════════════════════════════════════════════════
--- 10. AUTO REWARDS & FREE GIFTS
+-- 10. CORE LOGIC: TELEPORT MENU (ISLANDS & NPCS)
 -- ══════════════════════════════════════════════════════════════════
-local function claimAllFreeRewards()
-    logMessage("Mengklaim semua hadiah gratis (Daily, Playtime, Streak)...")
-    fireEvent("DailyRewards", true)
-    fireEvent("PlaytimeGift", true)
-    fireEvent("Streak", true)
-    fireEvent("EarlyLeaveReward", true)
-    fireEvent("NextDayReward", true)
-    logMessage("Selesai klaim seluruh reward gratis!")
-end
-
-task.spawn(function()
-    while true do
-        if State.AutoDailyRewards then
-            pcall(claimAllFreeRewards)
-            task.wait(180) -- Cek tiap 3 menit
-        else
-            task.wait(5)
-        end
-    end
-end)
-
--- ══════════════════════════════════════════════════════════════════
--- 11. SAFE TELEPORTATION & MOVEMENT
--- ══════════════════════════════════════════════════════════════════
-local function safeTeleport(targetPos, offset)
+local function teleportToPosition(targetPos, name)
     local hrp = getRootPart()
-    if not hrp or typeof(targetPos) ~= "Vector3" then return false end
-    offset = offset or Vector3.new(0, 3, 0)
-
-    if LocalPlayer.GameplayPaused then
-        local t0 = tick()
-        while LocalPlayer.GameplayPaused and (tick() - t0 < 6) do
-            task.wait(0.2)
-        end
-    end
-
-    local cf = CFrame.new(targetPos + offset)
-    hrp.CFrame = cf
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-
-    task.wait(0.08)
-    return true
-end
-
--- Fly Engine
-local BodyVel, BodyGyr
-local function setFly(enabled)
-    State.Fly = enabled
-    local hrp = getRootPart()
-    if not hrp then return end
-
-    if not enabled then
-        if BodyVel then BodyVel:Destroy() BodyVel = nil end
-        if BodyGyr then BodyGyr:Destroy() BodyGyr = nil end
-        local hum = getHumanoid()
-        if hum then hum.PlatformStand = false end
-        logMessage("Fly: Nonaktif")
+    if not hrp then
+        logMessage("Gagal teleport: Karakter tidak ditemukan.")
         return
     end
 
-    local hum = getHumanoid()
-    if hum then hum.PlatformStand = true end
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 3.5, 0))
+    logMessage("Teleport berhasil ke: " .. tostring(name or "Tujuan"))
 
-    BodyVel = Instance.new("BodyVelocity")
-    BodyVel.Velocity = Vector3.zero
-    BodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-    BodyVel.Parent = hrp
-
-    BodyGyr = Instance.new("BodyGyro")
-    BodyGyr.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
-    BodyGyr.CFrame = hrp.CFrame
-    BodyGyr.Parent = hrp
-
-    RunService.RenderStepped:Connect(function()
-        if not State.Fly or not BodyVel or not BodyGyr or not hrp.Parent then return end
-        local cam = workspace.CurrentCamera
-        local moveDir = Vector3.zero
-        if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + cam.CFrame.LookVector end
-        if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - cam.CFrame.LookVector end
-        if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - cam.CFrame.RightVector end
-        if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + cam.CFrame.RightVector end
-        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0, 1, 0) end
-        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir = moveDir - Vector3.new(0, 1, 0) end
-
-        if moveDir.Magnitude > 0 then
-            BodyVel.Velocity = moveDir.Unit * (State.FlySpeed or 60)
-        else
-            BodyVel.Velocity = Vector3.zero
-        end
-        BodyGyr.CFrame = cam.CFrame
+    -- Trigger proximity prompt otomatis jika ada NPC di dekat target
+    task.delay(0.5, function()
+        pcall(function()
+            for _, obj in ipairs(workspace:GetDescendants()) do
+                if obj:IsA("ProximityPrompt") and obj.Enabled then
+                    local pPos = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent.Position or (obj.Parent:IsA("Model") and obj.Parent:GetPivot().Position))
+                    if pPos and (pPos - hrp.Position).Magnitude <= (obj.MaxActivationDistance + 4) then
+                        fireproximityprompt(obj)
+                        break
+                    end
+                end
+            end
+        end)
     end)
-    logMessage(string.format("Fly Aktif (Speed: %d)", State.FlySpeed or 60))
 end
 
--- Noclip Loop
+-- ══════════════════════════════════════════════════════════════════
+-- 11. CORE LOGIC: AUTO BUY BAIT & ROD
+-- ══════════════════════════════════════════════════════════════════
+local function buyBaitRemote(baitName, count)
+    local ok = fireClientEvent("BaitShop", true, "Buy", baitName, count or 1)
+    if ok then
+        logMessage(string.format("Beli Umpan '%s' x%d terkirim!", baitName, count or 1))
+    else
+        logMessage("Gagal memanggil Remote BaitShop.")
+    end
+end
+
+local function buyRodRemote(rodName)
+    local ok = fireClientEvent("RodShop", true, "Buy", rodName)
+    if ok then
+        logMessage(string.format("Beli Pancing '%s' terkirim!", rodName))
+    else
+        logMessage("Gagal memanggil Remote RodShop.")
+    end
+end
+
+local function equipRodRemote(rodName)
+    fireClientEvent("RodShop", true, "Equip", rodName)
+    logMessage(string.format("Equip Rod '%s' terkirim!", rodName))
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 12. CORE LOGIC: AUTO CLAIM HADIAH
+-- ══════════════════════════════════════════════════════════════════
+local function claimAllRewards()
+    logMessage("Mengklaim semua hadiah game...")
+    pcall(function()
+        fireClientEvent("DailyRewards", true, "Sync")
+        for day = 1, 7 do
+            fireClientEvent("DailyRewards", true, "Claim", day)
+        end
+        fireClientEvent("DailyClaimable", true, "Claim")
+        fireClientEvent("DailyClaimable", true, "Sync")
+        fireClientEvent("PlaytimeGift", true, "Claim")
+        fireClientEvent("Streak", true)
+        fireClientEvent("NextDayReward", true)
+    end)
+    logMessage("Klaim hadiah selesai!")
+end
+
+-- ══════════════════════════════════════════════════════════════════
+-- 13. CHARACTER MODS: NOCLIP, SPEED, WATER FLOAT & ANTI-AFK
+-- ══════════════════════════════════════════════════════════════════
 RunService.Stepped:Connect(function()
     if State.Noclip then
         local char = LocalPlayer.Character
         if char then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    p.CanCollide = false
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
                 end
             end
         end
     end
 end)
 
--- Water Walk (Platform di bawah kaki)
-local WaterPlatform = nil
 RunService.Heartbeat:Connect(function()
-    if State.WaterWalk then
+    if State.WaterFloat then
         local hrp = getRootPart()
-        if hrp then
-            if not WaterPlatform or not WaterPlatform.Parent then
-                WaterPlatform = Instance.new("Part")
-                WaterPlatform.Name = "WaterWalkPlate"
-                WaterPlatform.Size = Vector3.new(8, 1, 8)
-                WaterPlatform.Anchored = true
-                WaterPlatform.Transparency = 0.8
-                WaterPlatform.BrickColor = BrickColor.new("Cyan")
-                WaterPlatform.Material = Enum.Material.Glass
-                WaterPlatform.Parent = workspace
-            end
-            WaterPlatform.CFrame = CFrame.new(hrp.Position.X, 18.2, hrp.Position.Z)
-        end
-    else
-        if WaterPlatform then
-            WaterPlatform:Destroy()
-            WaterPlatform = nil
+        if hrp and hrp.Position.Y < 18.0 then
+            hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 25, hrp.AssemblyLinearVelocity.Z)
         end
     end
 end)
 
--- Anti-AFK Roblox
-LocalPlayer.Idled:Connect(function()
-    if State.AntiAFK then
-        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-        task.wait(1)
-        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-        logMessage("Anti-AFK triggered (Roblox idle timeout prevented).")
-    end
-end)
+if State.AntiAFK then
+    LocalPlayer.Idled:Connect(function()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.zero)
+            logMessage("Anti-AFK: Keystroke virtual dikirim.")
+        end)
+    end)
+end
 
 -- ══════════════════════════════════════════════════════════════════
--- 12. CHAT COMMAND PARSER (; ! /)
+-- 14. CHAT COMMAND PARSER (; ! /)
 -- ══════════════════════════════════════════════════════════════════
-local function executeCommand(rawText)
-    if not rawText or rawText == "" then return end
-    local text = rawText:gsub("^[;!/]", ""):gsub("^%s+", "")
-    local parts = {}
-    for word in text:gmatch("%S+") do table.insert(parts, word) end
-    if #parts == 0 then return end
+local function executeCommand(raw)
+    if not raw or type(raw) ~= "string" then return end
+    raw = raw:gsub("^[;!/]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local args = {}
+    for part in raw:gmatch("%S+") do table.insert(args, part) end
+    if #args == 0 then return end
 
-    local cmd = parts[1]:lower()
-    local arg1 = parts[2] and parts[2]:lower()
+    local cmd = args[1]:lower()
+    local sub = args[2] and args[2]:lower() or ""
 
-    if cmd == "autofish" then
-        if arg1 == "on" then State.AutoFish = true logMessage("AutoFish: Aktif")
-        elseif arg1 == "off" then State.AutoFish = false logMessage("AutoFish: Nonaktif")
-        elseif arg1 == "instant" then State.FishMode = "Instant" logMessage("Mode: Instant (Fast Farm)")
-        elseif arg1 == "legit" then State.FishMode = "Legit" logMessage("Mode: Legit (Animated)")
+    if cmd == "autofish" or cmd == "fish" then
+        if sub == "instant" or sub == "fast" then
+            State.FishMode = "Instant"
+            setAutoFish(true)
+        elseif sub == "legit" or sub == "safe" then
+            State.FishMode = "Legit"
+            setAutoFish(true)
+        elseif sub == "off" or sub == "stop" then
+            setAutoFish(false)
+        else
+            setAutoFish(not State.AutoFish)
         end
     elseif cmd == "sell" or cmd == "sellall" then
-        executeSellAll()
-    elseif cmd == "tp" and arg1 then
+        sellAllFishRemote()
+    elseif cmd == "tp" then
+        local query = raw:sub(4):gsub("^%s+", ""):lower()
+        local targetPos, targetName = nil, nil
         for name, pos in pairs(Presets) do
-            if name:lower():find(arg1) then
-                safeTeleport(pos)
-                logMessage("Teleport ke: " .. name)
+            if name:lower():find(query) then
+                targetPos = pos
+                targetName = name
                 break
             end
         end
-    elseif cmd == "fly" then
-        if arg1 == "on" then setFly(true)
-        elseif arg1 == "off" then setFly(false)
-        else setFly(not State.Fly) end
-    elseif cmd == "noclip" then
-        State.Noclip = (arg1 == "on") or (arg1 ~= "off" and not State.Noclip)
-        logMessage("Noclip: " .. tostring(State.Noclip))
-    elseif cmd == "rewards" or cmd == "claim" then
-        claimAllFreeRewards()
+        if targetPos then
+            teleportToPosition(targetPos, targetName)
+        else
+            logMessage("Lokasi TP tidak ditemukan untuk: " .. query)
+        end
+    elseif cmd == "claim" then
+        claimAllRewards()
+    elseif cmd == "speed" then
+        local spd = tonumber(sub) or 16
+        State.WalkSpeed = spd
+        local hum = getHumanoid()
+        if hum then hum.WalkSpeed = spd end
+        logMessage("WalkSpeed diatur ke " .. tostring(spd))
+    elseif cmd == "status" then
+        local hrp = getRootPart()
+        local posStr = hrp and string.format("%.1f, %.1f, %.1f", hrp.Position.X, hrp.Position.Y, hrp.Position.Z) or "-"
+        logMessage(string.format("Fish: %s (%s) | Caught: %d | Pos: %s",
+            State.AutoFish and "ON" or "OFF", State.FishMode, State.FishCaughtCount, posStr))
     end
 end
 
 LocalPlayer.Chatted:Connect(function(msg)
-    if msg:sub(1,1) == ";" or msg:sub(1,1) == "!" or msg:sub(1,1) == "/" then
+    if msg:sub(1,1) == ";" or msg:sub(1,1) == "!" then
         executeCommand(msg)
     end
 end)
 
 -- ══════════════════════════════════════════════════════════════════
--- 13. GUI CREATION (UNIONSAL HUB)
+-- 15. BUILD USER INTERFACE (UNIONSAL HUB)
 -- ══════════════════════════════════════════════════════════════════
+-- Catatan Struktur: Semua tab gameplay menggunakan Category "Main",
+-- dan tab Settings menggunakan "Config" untuk mencegah duplikasi kategori pada sidebar!
 local Window = Unionsal:CreateWindow({
     Name       = "unionsal",
     Subtitle   = ".gg/unionsal",
     GameName   = "Deep Fish",
     ScriptName = "deepfish.lua",
-    Version    = "v1.0",
+    Version    = "v1.5",
 })
 
--- ── TAB 1: STATUS & STATS ────────────────────────────────────────
-local StatTab = Window:CreateTab("Status & Stats", "grid", "Main")
+-- ── TAB 1: STATUS & DASHBOARD ────────────────────────────────────
+local DashTab = Window:CreateTab("Status & Stats", "grid", "Main")
 
-StatTab:CreateSection("Statistik Pemain (Real-Time)")
+DashTab:CreateSection("Statistik & Performa Pemain")
 
-local BalParagraph = StatTab:CreateParagraph({
-    Title = "Data Saldo & Karakter",
+State.StatsParagraph = DashTab:CreateParagraph({
+    Title = "Data Mancing & Aktivitas",
     Content = "Memuat data game..."
 })
 
 task.spawn(function()
     while true do
-        local _, cRaw = getCoins()
-        local fCount = getFishCount()
         local hrp = getRootPart()
         local posStr = hrp and string.format("%.1f, %.1f, %.1f", hrp.Position.X, hrp.Position.Y, hrp.Position.Z) or "-"
-        local rodObj = getEquippedRod()
-        local rodName = rodObj and rodObj.Name or "None"
-
-        pcall(function()
-            BalParagraph:Set({
-                Title = "Data Saldo & Karakter",
-                Content = string.format("💰 Coins/Gold: %s\n🐟 Fish Count: %s\n🎣 Rod Aktif: %s\n📍 Posisi: %s",
-                    cRaw, fCount, rodName, posStr)
-            })
-        end)
+        if State.StatsParagraph and State.StatsParagraph.Set then
+            pcall(function()
+                State.StatsParagraph:Set({
+                    Title = "Data Mancing & Aktivitas",
+                    Content = string.format("🐟 Total Ikan Didapat: %d\n⚡ Mode Aktif: %s (%s)\n📍 Posisi Karakter: %s\n💰 Auto Sell: %s (Hasil: %s koin)",
+                        State.FishCaughtCount,
+                        State.AutoFish and "ON" or "OFF",
+                        State.FishMode,
+                        posStr,
+                        State.AutoSell and "Aktif" or "Nonaktif",
+                        tostring(State.TotalSoldCoins))
+                })
+            end)
+        end
         task.wait(1.5)
     end
 end)
 
-StatTab:CreateSection("Bar Perintah (Command Input)")
+DashTab:CreateSection("Diagnostik & Cek Sistem")
 
-StatTab:CreateInput({
+DashTab:CreateButton({
+    Name = "Uji Coba Jaringan WARP & Game Controllers",
+    Callback = function()
+        local fCtrl, tCtrl = getControllers()
+        local warpOk = (SharedEvents ~= nil) and "OK (Tersambung)" or "Nil (Menggunakan Fallback)"
+        local fCtrlOk = (fCtrl ~= nil) and "OK (Aktif)" or "Nil (Belum Dimuat)"
+        local tCtrlOk = (tCtrl ~= nil) and "OK (Aktif)" or "Nil (Belum Dimuat)"
+        logMessage(string.format("Diagnostik: WARP: %s | FishingCtrl: %s | ThrowCtrl: %s", warpOk, fCtrlOk, tCtrlOk))
+        if fCtrl then
+            fCtrl.CanThrow = true
+            logMessage("CanThrow diatur ke TRUE (Bisa lempar di mana saja).")
+        end
+    end,
+})
+
+DashTab:CreateSection("Bar Perintah (Command Input)")
+
+DashTab:CreateInput({
     Name = "Jalankan Command (; ! /)",
-    PlaceholderText = "Contoh: autofish on, sell, tp merchant, fly on",
-    RemoveTextOnFocusLost = false,
+    PlaceholderText = "Contoh: autofish legit, autofish instant, sell, tp merchant",
     Callback = function(text)
         executeCommand(text)
     end,
 })
 
-StatTab:CreateSection("Aktivitas & Log Eksekusi")
+DashTab:CreateButton({
+    Name = "Cek Status Lengkap (;status)",
+    Callback = function()
+        executeCommand("status")
+    end,
+})
 
-State.StatusParagraph = StatTab:CreateParagraph({
-    Title = "Log Aktivitas Deep Fish",
-    Content = "Script siap. Aktifkan auto fish atau opsi lain di tab samping."
+DashTab:CreateSection("Aktivitas & Log Eksekusi")
+
+State.StatusParagraph = DashTab:CreateParagraph({
+    Title = "Console / Activity Log",
+    Content = "Script siap. Silahkan aktifkan Auto Fish atau fitur lainnya."
 })
 
 -- ── TAB 2: AUTO FISHING ──────────────────────────────────────────
-local FishTab = Window:CreateTab("Auto Fishing", "sprout", "Main")
+local FishTab = Window:CreateTab("Auto Fish", "sprout", "Main")
 
-FishTab:CreateSection("Pengaturan Mancing Otomatis")
+FishTab:CreateSection("Pengaturan Utama Auto Fishing")
 
 FishTab:CreateToggle({
-    Name = "Auto Fishing (Mancing Otomatis)",
+    Name = "Aktifkan Auto Fish (Mancing Otomatis)",
     CurrentValue = false,
     Callback = function(v)
-        State.AutoFish = v
-        logMessage("Auto Fishing: " .. (v and "Aktif" or "Nonaktif"))
+        setAutoFish(v)
     end,
 })
 
 FishTab:CreateDropdown({
-    Name = "Mode Auto Fishing",
-    Options = {
-        "Instant (Skip Minigame - Cepat/Silent)",
-        "Legit (Animated & Perfect Catch)"
-    },
-    CurrentOption = "Instant (Skip Minigame - Cepat/Silent)",
+    Name = "Mode Pancingan (2 Mode Pilihan)",
+    Options = { "Legit (Aman / 100% Perfect)", "Instant (Fast Farm / Silent)" },
+    CurrentOption = "Legit (Aman / 100% Perfect)",
     Callback = function(opt)
+        local wasRunning = State.AutoFish
         if opt:find("Instant") then
             State.FishMode = "Instant"
         else
             State.FishMode = "Legit"
         end
         logMessage("Mode Mancing diatur ke: " .. State.FishMode)
+        if wasRunning then
+            setAutoFish(true)
+        end
     end,
 })
 
 FishTab:CreateSlider({
-    Name = "Kecepatan Lempar Ulang (Delay Cast)",
-    Range = { 0.1, 2.0 },
+    Name = "Delay Instant Catch (Detik - Mode Instant)",
+    Range = { 0.1, 1.5 },
     Increment = 0.05,
-    CurrentValue = 0.4,
+    CurrentValue = 0.35,
     Callback = function(v)
-        State.CastDelay = v
+        State.InstantCatchDelay = v
+    end,
+})
+
+FishTab:CreateSlider({
+    Name = "Hook Power / Akurasi Lemparan",
+    Range = { 0.5, 1.0 },
+    Increment = 0.05,
+    CurrentValue = 0.85,
+    Callback = function(v)
+        State.CastPower = v
     end,
 })
 
 FishTab:CreateToggle({
-    Name = "Auto Equip Rod (Pancingan)",
+    Name = "Otomatis Equip Pancing (Auto Equip Rod)",
     CurrentValue = true,
     Callback = function(v)
-        State.AutoEquipRod = v
+        State.EquipRodAuto = v
+        if v then equipFishingRod() end
     end,
 })
 
--- ── TAB 3: AUTO SELL & INVENTORY ─────────────────────────────────
-local SellTab = Window:CreateTab("Toko & Auto Sell", "cart", "Main")
+-- ── TAB 3: AUTO SELL & TOKO ──────────────────────────────────────
+local SellTab = Window:CreateTab("Auto Sell", "cart", "Main")
 
-SellTab:CreateSection("Penjualan Ikan Otomatis (Remote)")
-
-SellTab:CreateButton({
-    Name = "Jual Semua Ikan Sekarang (Sell All Instan)",
-    Callback = function()
-        executeSellAll()
-    end,
-})
+SellTab:CreateSection("Jual Ikan Otomatis (Remote Jarak Jauh)")
 
 SellTab:CreateToggle({
-    Name = "Auto Sell All Otomatis (Loop Interval)",
+    Name = "Auto Sell All (Jual Jarak Jauh Berkala)",
     CurrentValue = false,
     Callback = function(v)
         State.AutoSell = v
-        logMessage("Auto Sell Loop: " .. (v and "Aktif" or "Nonaktif"))
+        logMessage("Auto Sell: " .. (v and "Aktif" or "Nonaktif"))
     end,
 })
 
 SellTab:CreateSlider({
     Name = "Interval Auto Sell (Detik)",
-    Range = { 10, 120 },
+    Range = { 5, 60 },
     Increment = 5,
-    CurrentValue = 30,
+    CurrentValue = 15,
     Callback = function(v)
-        State.SellInterval = v
+        State.AutoSellInterval = v
     end,
 })
 
-SellTab:CreateSection("Auto Upgrade & Toko")
+SellTab:CreateSlider({
+    Name = "Jual Tiap Berapa Ekor Ikan (Mode Instant)",
+    Range = { 4, 30 },
+    Increment = 2,
+    CurrentValue = 8,
+    Callback = function(v)
+        State.AutoSellOnCount = v
+    end,
+})
 
 SellTab:CreateButton({
-    Name = "Beli Umpan Standar (Bait Shop)",
+    Name = "Jual Semua Ikan Sekarang (Instant Sell All)",
     Callback = function()
-        fireEvent("BaitShop", "Buy", "Worm")
-        logMessage("Membeli umpan dari BaitShop.")
+        sellAllFishRemote()
     end,
 })
 
-SellTab:CreateButton({
-    Name = "Reroll Mutasi di Rekin (Mutation Dealer)",
-    Callback = function()
-        fireEvent("MutationReroll", true)
-        logMessage("Mengirim request reroll mutasi ke Rekin.")
+-- ── TAB 4: TELEPORT MENU ─────────────────────────────────────────
+local TpTab = Window:CreateTab("Teleport", "navigation", "Main")
+
+TpTab:CreateSection("Pilihan Pulau & Lokasi Penting")
+
+local locationNames = {}
+for name, _ in pairs(Presets) do
+    table.insert(locationNames, name)
+end
+table.sort(locationNames)
+
+TpTab:CreateDropdown({
+    Name = "Daftar Lokasi & NPC",
+    Options = locationNames,
+    CurrentOption = locationNames[1] or "Spawn Main Pier",
+    Callback = function(loc)
+        State.SelectedLocation = loc
     end,
 })
 
--- ── TAB 4: HADIAH & REWARDS ──────────────────────────────────────
-local RewardTab = Window:CreateTab("Hadiah Gratis", "zap", "Main")
+TpTab:CreateButton({
+    Name = "Teleport Ke Lokasi Terpilih",
+    Callback = function()
+        local pos = Presets[State.SelectedLocation]
+        if pos then
+            teleportToPosition(pos, State.SelectedLocation)
+        end
+    end,
+})
 
-RewardTab:CreateSection("Klaim Hadiah Server")
+TpTab:CreateSection("Shortcut Teleport Cepat")
+
+TpTab:CreateButton({
+    Name = "TP ke Toko Jual Ikan (NPC Sell)",
+    Callback = function()
+        teleportToPosition(Presets["NPC_Sell (Jual Ikan)"], "NPC Sell")
+    end,
+})
+
+TpTab:CreateButton({
+    Name = "TP ke Toko Umpan (NPC Baits)",
+    Callback = function()
+        teleportToPosition(Presets["NPC_Baits (Toko Umpan)"], "NPC Baits")
+    end,
+})
+
+TpTab:CreateButton({
+    Name = "TP ke Dermaga Utama (Spawn Pier)",
+    Callback = function()
+        teleportToPosition(Presets["Spawn Main Pier"], "Spawn Main Pier")
+    end,
+})
+
+TpTab:CreateButton({
+    Name = "TP ke Merchant Island",
+    Callback = function()
+        teleportToPosition(Presets["World 1 -> Merchant Island"], "Merchant Island")
+    end,
+})
+
+TpTab:CreateButton({
+    Name = "TP ke Fathom Cove",
+    Callback = function()
+        teleportToPosition(Presets["World 1 -> FathomCove"], "Fathom Cove")
+    end,
+})
+
+-- ── TAB 5: AUTO BUY UMPAN & ROD ──────────────────────────────────
+local ShopTab = Window:CreateTab("Auto Buy", "cart", "Main")
+
+ShopTab:CreateSection("Toko Umpan (Bait Shop)")
+
+ShopTab:CreateDropdown({
+    Name = "Pilih Jenis Umpan",
+    Options = BaitList,
+    CurrentOption = "Worm",
+    Callback = function(b)
+        State.SelectedBait = b
+    end,
+})
+
+ShopTab:CreateSlider({
+    Name = "Jumlah Beli Sekaligus",
+    Range = { 1, 50 },
+    Increment = 1,
+    CurrentValue = 10,
+    Callback = function(amt)
+        State.BaitBuyAmount = amt
+    end,
+})
+
+ShopTab:CreateButton({
+    Name = "Beli Umpan Terpilih Sekarang",
+    Callback = function()
+        buyBaitRemote(State.SelectedBait, State.BaitBuyAmount)
+    end,
+})
+
+ShopTab:CreateSection("Toko Pancing (Rod Shop)")
+
+ShopTab:CreateDropdown({
+    Name = "Pilih Rod",
+    Options = RodList,
+    CurrentOption = "Starter Rod",
+    Callback = function(r)
+        State.SelectedRod = r
+    end,
+})
+
+ShopTab:CreateButton({
+    Name = "Beli Rod Terpilih",
+    Callback = function()
+        buyRodRemote(State.SelectedRod)
+    end,
+})
+
+ShopTab:CreateButton({
+    Name = "Equip Rod Terpilih",
+    Callback = function()
+        equipRodRemote(State.SelectedRod)
+    end,
+})
+
+-- ── TAB 6: HADIAH & REWARDS ──────────────────────────────────────
+local RewardTab = Window:CreateTab("Hadiah", "star", "Main")
+
+RewardTab:CreateSection("Klaim Hadiah Otomatis")
 
 RewardTab:CreateButton({
-    Name = "Klaim Semua Hadiah Sekarang (Daily + Playtime)",
+    Name = "Klaim Semua Hadiah (Daily, Streak, Gift)",
     Callback = function()
-        claimAllFreeRewards()
+        claimAllRewards()
     end,
 })
 
 RewardTab:CreateToggle({
-    Name = "Auto Loop Klaim Hadiah (Tiap 3 Menit)",
+    Name = "Auto Klaim Tiap 60 Detik",
     CurrentValue = false,
     Callback = function(v)
-        State.AutoDailyRewards = v
-        logMessage("Auto Rewards: " .. (v and "Aktif" or "Nonaktif"))
+        State.AutoClaimRewards = v
+        logMessage("Auto Claim Rewards: " .. (v and "Aktif" or "Nonaktif"))
     end,
 })
 
--- ── TAB 5: TELEPORTASI ───────────────────────────────────────────
-local TpTab = Window:CreateTab("Teleportasi", "navigation", "Main")
-
-TpTab:CreateSection("Teleport Lokasi Pulau & Sub-Area")
-
-TpTab:CreateButton({
-    Name = "Teleport: Merchant Island",
-    Callback = function()
-        safeTeleport(Presets["Merchant Island"])
-        logMessage("Teleport ke Merchant Island.")
-    end,
-})
-
-TpTab:CreateButton({
-    Name = "Teleport: Fathom Cove",
-    Callback = function()
-        safeTeleport(Presets["Fathom Cove"])
-        logMessage("Teleport ke Fathom Cove.")
-    end,
-})
-
-TpTab:CreateButton({
-    Name = "Teleport: Dermaga Utama (Spawn Pier)",
-    Callback = function()
-        safeTeleport(Presets["Spawn Main Pier"])
-        logMessage("Teleport ke Dermaga Utama.")
-    end,
-})
-
-TpTab:CreateSection("Teleport ke NPC & Pedagang")
-
-local npcNames = {
-    "NPC_Sell", "NPC_Rods", "NPC_Baits", "NPC_Upgrades",
-    "Rekin", "NPC_Boat", "NPC_Boat_Merchant", "NPC_Offline", "NPC_Fathom", "NPC_Harvest"
-}
-
-for _, n in ipairs(npcNames) do
-    if Presets[n] then
-        TpTab:CreateButton({
-            Name = "Teleport ke " .. n,
-            Callback = function()
-                safeTeleport(Presets[n])
-                logMessage("Teleport ke " .. n)
-            end,
-        })
+task.spawn(function()
+    while true do
+        if State.AutoClaimRewards then
+            pcall(claimAllRewards)
+            task.wait(60)
+        else
+            task.wait(2)
+        end
     end
-end
+end)
 
--- ── TAB 6: PENGATURAN & KARAKTER ─────────────────────────────────
-local SettingTab = Window:CreateTab("Settings", "settings", "Config")
+-- ── TAB 7: KARAKTER & UTILITAS ───────────────────────────────────
+local UtilTab = Window:CreateTab("Karakter & Misc", "user", "Main")
 
-SettingTab:CreateSection("Modifikasi Karakter")
+UtilTab:CreateSection("Modifikasi Karakter")
 
-SettingTab:CreateSlider({
-    Name = "WalkSpeed (Kecepatan Jalan)",
-    Range = { 16, 200 },
+UtilTab:CreateSlider({
+    Name = "Kecepatan Lari (WalkSpeed)",
+    Range = { 16, 120 },
     Increment = 2,
     CurrentValue = 16,
     Callback = function(v)
@@ -822,9 +1569,9 @@ SettingTab:CreateSlider({
     end,
 })
 
-SettingTab:CreateSlider({
-    Name = "JumpPower (Lompatan)",
-    Range = { 50, 250 },
+UtilTab:CreateSlider({
+    Name = "Tinggi Lompat (JumpPower)",
+    Range = { 50, 200 },
     Increment = 5,
     CurrentValue = 50,
     Callback = function(v)
@@ -834,8 +1581,8 @@ SettingTab:CreateSlider({
     end,
 })
 
-SettingTab:CreateToggle({
-    Name = "Noclip (Tembus Dinding/Batu)",
+UtilTab:CreateToggle({
+    Name = "Noclip (Tembus Objek / Dinding)",
     CurrentValue = false,
     Callback = function(v)
         State.Noclip = v
@@ -843,39 +1590,43 @@ SettingTab:CreateToggle({
     end,
 })
 
-SettingTab:CreateToggle({
-    Name = "Fly (Terbang Bebas)",
+UtilTab:CreateToggle({
+    Name = "Pelampung Air (Water Float / Anti-Tenggelam)",
     CurrentValue = false,
     Callback = function(v)
-        setFly(v)
+        State.WaterFloat = v
+        logMessage("Water Float: " .. (v and "Aktif" or "Nonaktif"))
     end,
 })
 
-SettingTab:CreateSlider({
-    Name = "Fly Speed",
-    Range = { 20, 200 },
-    Increment = 5,
-    CurrentValue = 60,
-    Callback = function(v)
-        State.FlySpeed = v
-    end,
-})
-
-SettingTab:CreateToggle({
-    Name = "Water Walk (Jalan di Atas Air)",
-    CurrentValue = false,
-    Callback = function(v)
-        State.WaterWalk = v
-        logMessage("Water Walk: " .. (v and "Aktif" or "Nonaktif"))
-    end,
-})
-
-SettingTab:CreateToggle({
-    Name = "Anti-AFK (Mencegah Disconnect 20 Menit)",
+UtilTab:CreateToggle({
+    Name = "Anti-AFK (Cegah Disconnect 20 Menit)",
     CurrentValue = true,
     Callback = function(v)
         State.AntiAFK = v
     end,
 })
 
-logMessage("Deep Fish Automation Suite siap digunakan.")
+-- ── TAB 8: SETTINGS ──────────────────────────────────────────────
+local SetTab = Window:CreateTab("Settings", "settings", "Config")
+
+SetTab:CreateSection("Konfigurasi Script")
+
+SetTab:CreateButton({
+    Name = "Reload Jaringan & Controllers",
+    Callback = function()
+        pcall(initSharedEvents)
+        pcall(resolveRawRemotes)
+        local fCtrl, _ = getControllers()
+        if fCtrl then fCtrl.CanThrow = true end
+        logMessage("Jaringan & Controllers berhasil di-reload!")
+    end,
+})
+
+-- Selesai!
+Window:Notify({
+    Title = "Deep Fish Hub Siap!",
+    Content = "Script Deep Fish v1.5 siap digunakan. Pilih mode Auto Fish di tab menu.",
+    Duration = 4,
+})
+logMessage("Unionsal Hub Deep Fish v1.5 berhasil dimuat dan siap digunakan!")
