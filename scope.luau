@@ -23856,25 +23856,32 @@ return function(props: {
 				Text = "Copy All Script Paths",
 				Icon = "file-search",
 				Callback = function()
-					local Paths, Seen = {}, {}
-					for _, CallInfo in Log.Calls do
-						if typeof(CallInfo.Origin) == "Instance" then
-							local Success, Path = pcall(InstanceSerializer.Serialize, CallInfo.Origin)
-							if Success and not Seen[Path] then
-								Seen[Path] = true
-								table.insert(Paths, Path)
-							end
-						end
-					end
-
-					if #Paths == 0 then
-						wax.shared.Sonner.error("No script paths found for this event")
+					local Total = #Log.Calls
+					if Total == 0 then
+						wax.shared.Sonner.error("No calls logged for this event")
 						return
 					end
 
-					local Success, Error = pcall(setclipboard, table.concat(Paths, "\n\n"))
+					local Lines = {
+						"-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. Total .. " calls",
+					}
+
+					for Index, CallInfo in Log.Calls do
+						local Origin = CallInfo.Origin
+						local Line
+						if typeof(Origin) == "Instance" then
+							local Success, Path = pcall(InstanceSerializer.Serialize, Origin)
+							Line = Success and Path or ("-- (failed to serialize: " .. tostring(Path) .. ")")
+						else
+							Line = "-- (no script origin)"
+						end
+
+						table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
+					end
+
+					local Success, Error = pcall(setclipboard, table.concat(Lines, "\n\n"))
 					if Success then
-						wax.shared.Sonner.success(`Copied {#Paths} script path(s) to clipboard`)
+						wax.shared.Sonner.success(`Copied script paths of {Total} calls to clipboard`)
 					else
 						wax.shared.Sonner.error("Failed to copy script paths to clipboard")
 						warn("Failed to copy script paths to clipboard", Error)
@@ -23893,31 +23900,54 @@ return function(props: {
 					end
 
 					task.spawn(function()
-						local Results, Seen = {}, {}
-						for _, CallInfo in Log.Calls do
-							local Origin = CallInfo.Origin
-							if typeof(Origin) == "Instance" then
-								local PathSuccess, Path = pcall(InstanceSerializer.Serialize, Origin)
-								if PathSuccess and not Seen[Path] then
-									Seen[Path] = true
-
-									local Success, Source = pcall(decompile, Origin)
-									table.insert(
-										Results,
-										"-- ===== " .. Path .. " =====\n" .. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
-									)
-								end
-							end
+						local Total = #Log.Calls
+						if Total == 0 then
+							wax.shared.Sonner.error("No calls logged for this event")
+							return
 						end
 
-						if #Results == 0 then
-							wax.shared.Sonner.error("No scripts found to decompile for this event")
-							return
+						local Results = {
+							"-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. Total .. " calls",
+						}
+						local FirstSeenAt = {}
+
+						for Index, CallInfo in Log.Calls do
+							local Origin = CallInfo.Origin
+							local Header = "-- [" .. Index .. "/" .. Total .. "] "
+
+							if typeof(Origin) ~= "Instance" then
+								table.insert(Results, Header .. "(no script origin)")
+								continue
+							end
+
+							local PathSuccess, Path = pcall(InstanceSerializer.Serialize, Origin)
+							if not PathSuccess then
+								table.insert(Results, Header .. "(failed to serialize script path)")
+								continue
+							end
+
+							if FirstSeenAt[Path] then
+								table.insert(
+									Results,
+									Header .. Path .. "\n-- (same script as call #" .. FirstSeenAt[Path] .. ", source above)"
+								)
+							else
+								FirstSeenAt[Path] = Index
+
+								local Success, Source = pcall(decompile, Origin)
+								table.insert(
+									Results,
+									Header
+										.. Path
+										.. "\n"
+										.. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
+								)
+							end
 						end
 
 						local Success, Error = pcall(setclipboard, table.concat(Results, "\n\n"))
 						if Success then
-							wax.shared.Sonner.success(`Copied {#Results} decompiled script(s) to clipboard`)
+							wax.shared.Sonner.success(`Copied decompiled scripts of {Total} calls to clipboard`)
 						else
 							wax.shared.Sonner.error("Failed to copy decompiled scripts to clipboard")
 							warn("Failed to copy decompiled scripts to clipboard", Error)
