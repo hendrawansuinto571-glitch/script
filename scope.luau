@@ -23656,7 +23656,6 @@ local Types = require("@src/Window/Types")
 
 local DirectionTabs = require(script.Parent.DirectionTabs)
 local Ratelimiter = require("@src/Utils/Ratelimiter")
-local InstanceSerializer = require("@src/Utils/CodeGen/Serializer/Instance")
 
 --// UI \\--
 return function(props: {
@@ -23853,109 +23852,6 @@ return function(props: {
 				end,
 			},
 			{
-				Text = "Copy All Script Paths",
-				Icon = "file-search",
-				Callback = function()
-					local Total = #Log.Calls
-					if Total == 0 then
-						wax.shared.Sonner.error("No calls logged for this event")
-						return
-					end
-
-					local Lines = {
-						"-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. Total .. " calls",
-					}
-
-					for Index, CallInfo in Log.Calls do
-						local Origin = CallInfo.Origin
-						local Line
-						if typeof(Origin) == "Instance" then
-							local Success, Path = pcall(InstanceSerializer.Serialize, Origin)
-							Line = Success and Path or ("-- (failed to serialize: " .. tostring(Path) .. ")")
-						else
-							Line = "-- (no script origin)"
-						end
-
-						table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
-					end
-
-					local Success, Error = pcall(setclipboard, table.concat(Lines, "\n\n"))
-					if Success then
-						wax.shared.Sonner.success(`Copied script paths of {Total} calls to clipboard`)
-					else
-						wax.shared.Sonner.error("Failed to copy script paths to clipboard")
-						warn("Failed to copy script paths to clipboard", Error)
-					end
-				end,
-			},
-			{
-				Text = "Copy All Decompiled Scripts",
-				Icon = "file-text",
-				Condition = function()
-					return typeof(decompile) == "function"
-				end,
-				Callback = function()
-					if typeof(decompile) ~= "function" then
-						return
-					end
-
-					task.spawn(function()
-						local Total = #Log.Calls
-						if Total == 0 then
-							wax.shared.Sonner.error("No calls logged for this event")
-							return
-						end
-
-						local Results = {
-							"-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. Total .. " calls",
-						}
-						local FirstSeenAt = {}
-
-						for Index, CallInfo in Log.Calls do
-							local Origin = CallInfo.Origin
-							local Header = "-- [" .. Index .. "/" .. Total .. "] "
-
-							if typeof(Origin) ~= "Instance" then
-								table.insert(Results, Header .. "(no script origin)")
-								continue
-							end
-
-							local PathSuccess, Path = pcall(InstanceSerializer.Serialize, Origin)
-							if not PathSuccess then
-								table.insert(Results, Header .. "(failed to serialize script path)")
-								continue
-							end
-
-							if FirstSeenAt[Path] then
-								table.insert(
-									Results,
-									Header .. Path .. "\n-- (same script as call #" .. FirstSeenAt[Path] .. ", source above)"
-								)
-							else
-								FirstSeenAt[Path] = Index
-
-								local Success, Source = pcall(decompile, Origin)
-								table.insert(
-									Results,
-									Header
-										.. Path
-										.. "\n"
-										.. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
-								)
-							end
-						end
-
-						local Success, Error = pcall(setclipboard, table.concat(Results, "\n\n"))
-						if Success then
-							wax.shared.Sonner.success(`Copied decompiled scripts of {Total} calls to clipboard`)
-						else
-							wax.shared.Sonner.error("Failed to copy decompiled scripts to clipboard")
-							warn("Failed to copy decompiled scripts to clipboard", Error)
-						end
-					end)
-				end,
-			},
-			{
 				Text = "Clear Logs",
 				Icon = "trash",
 				Callback = function()
@@ -23963,6 +23859,122 @@ return function(props: {
 				end,
 			},
 		}
+
+		--// [ADDED] Copy All (right-click on a remote, works for Outgoing + Incoming) \\--
+		--// Wrapped in pcall: if anything here fails, the original menu still works. \\--
+		pcall(function()
+			local function GetScriptPath(Origin)
+				local HasSerializer, Serializer = pcall(require, "@src/Utils/CodeGen/Serializer/Instance")
+				if HasSerializer and typeof(Serializer) == "table" and Serializer.Serialize then
+					local Success, Path = pcall(Serializer.Serialize, Origin)
+					if Success then
+						return Path
+					end
+				end
+
+				local Success, FullName = pcall(function()
+					return Origin:GetFullName()
+				end)
+				return Success and FullName or nil
+			end
+
+			local function Header()
+				return "-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. #Log.Calls .. " calls"
+			end
+
+			table.insert(ContextMenuOptions, {
+				Text = "Copy All Script Paths",
+				Icon = "file-search",
+				Callback = function()
+					local Done, Err = pcall(function()
+						local Total = #Log.Calls
+						if Total == 0 then
+							wax.shared.Sonner.error("No calls logged for this event")
+							return
+						end
+
+						local Lines = { Header() }
+						for Index, CallInfo in Log.Calls do
+							local Line = "-- (no script origin)"
+							if typeof(CallInfo.Origin) == "Instance" then
+								Line = GetScriptPath(CallInfo.Origin) or "-- (failed to get script path)"
+							end
+
+							table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
+						end
+
+						setclipboard(table.concat(Lines, "\n\n"))
+						wax.shared.Sonner.success("Copied script paths of " .. Total .. " calls to clipboard")
+					end)
+
+					if not Done then
+						wax.shared.Sonner.error("Failed to copy script paths")
+						warn("Failed to copy script paths", Err)
+					end
+				end,
+			})
+
+			if typeof(decompile) == "function" then
+				table.insert(ContextMenuOptions, {
+					Text = "Copy All Decompiled Scripts",
+					Icon = "file-text",
+					Callback = function()
+						task.spawn(function()
+							local Done, Err = pcall(function()
+								local Total = #Log.Calls
+								if Total == 0 then
+									wax.shared.Sonner.error("No calls logged for this event")
+									return
+								end
+
+								local Results = { Header() }
+								local FirstSeenAt = {}
+								for Index, CallInfo in Log.Calls do
+									local Head = "-- [" .. Index .. "/" .. Total .. "] "
+									local Origin = CallInfo.Origin
+
+									if typeof(Origin) ~= "Instance" then
+										table.insert(Results, Head .. "(no script origin)")
+										continue
+									end
+
+									local Path = GetScriptPath(Origin)
+									if not Path then
+										table.insert(Results, Head .. "(failed to get script path)")
+										continue
+									end
+
+									if FirstSeenAt[Path] then
+										table.insert(
+											Results,
+											Head .. Path .. "\n-- (same script as call #" .. FirstSeenAt[Path] .. ", source above)"
+										)
+									else
+										FirstSeenAt[Path] = Index
+										local Success, Source = pcall(decompile, Origin)
+										table.insert(
+											Results,
+											Head
+												.. Path
+												.. "\n"
+												.. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
+										)
+									end
+								end
+
+								setclipboard(table.concat(Results, "\n\n"))
+								wax.shared.Sonner.success("Copied decompiled scripts of " .. Total .. " calls to clipboard")
+							end)
+
+							if not Done then
+								wax.shared.Sonner.error("Failed to copy decompiled scripts")
+								warn("Failed to copy decompiled scripts", Err)
+							end
+						end)
+					end,
+				})
+			end
+		end)
 
 		local PluginManager = wax.shared.CobaltPluginManager
 		if PluginManager and PluginManager.Registry.UIHooks.ContextMenus.RemoteList then
