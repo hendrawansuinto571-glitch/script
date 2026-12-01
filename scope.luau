@@ -28753,7 +28753,7 @@ do
 			TextSize = 10,
 			Font = Enum.Font.Code,
 			TextXAlignment = Enum.TextXAlignment.Right,
-			TextTruncate = Enum.TextTruncate.AtStart,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			ZIndex = Z(32),
 			Parent = Header,
 		})
