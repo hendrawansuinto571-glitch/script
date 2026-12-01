@@ -25915,7 +25915,7 @@ do
 	-- ZIndex 9.000.000. Panel harus di ATAS itu supaya tidak menelan klik,
 	-- tapi isi panel harus di ATAS panel. Karena ZIndexBehavior Cobalt
 	-- "Sibling" (urutan global), semua ZIndex dihitung dari satu base.
-	local BASE_Z = 10000000
+	local BASE_Z = 8000000
 	local function Z(N)
 		return BASE_Z + (N or 0)
 	end
@@ -27284,7 +27284,7 @@ do
 				end
 				table.insert(Block.srcLines, { runs = Runs })
 			elseif Block.kind == "quote" then
-				local Runs = { { text = "▏ ", color = Palette.Muted } }
+				local Runs = { { text = "| ", color = Palette.Muted } }
 				for _, Run in ipairs(ParseInline(Block.text)) do
 					Run.italic = true
 					Run.color = Run.color or Palette.Muted
@@ -27366,9 +27366,15 @@ do
 		if IsCode then
 			Round(Wrapper, 6)
 			Stroke(Wrapper, Theme.Stroke, 1)
+			New("UIListLayout", {
+				Padding = UDim.new(0, 0),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+				Parent = Wrapper,
+			})
 
 			-- Header row: looks like a table header
 			local Head = New("Frame", {
+				LayoutOrder = 1,
 				BackgroundColor3 = Theme.CodeHead,
 				BorderSizePixel = 0,
 				Size = UDim2.new(1, 0, 0, 24),
@@ -27451,28 +27457,24 @@ do
 				end
 			end)
 
-			New("UIPadding", {
-				PaddingLeft = UDim.new(0, 8),
-				PaddingRight = UDim.new(0, 8),
-				PaddingTop = UDim.new(0, 6),
-				PaddingBottom = UDim.new(0, 8),
-				Parent = Wrapper,
-			})
-
-			local Spacer = New("Frame", {
-				BackgroundTransparency = 1,
-				Size = UDim2.new(1, 0, 0, 24),
-				Parent = Wrapper,
-			})
-			Spacer.ZIndex = Z(1)
 		end
 
 		local Holder = New("Frame", {
+			LayoutOrder = 2,
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			Parent = Wrapper,
 		})
+		if IsCode then
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+				PaddingTop = UDim.new(0, 6),
+				PaddingBottom = UDim.new(0, 8),
+				Parent = Holder,
+			})
+		end
 
 		local Overlay = New("Frame", {
 			BackgroundTransparency = 1,
@@ -28391,7 +28393,7 @@ do
 			AI.DexSourcePath = Where
 			AI.SetStatus("Dex aktif dari " .. tostring(Where) .. " — klik 'DexRE' di atas layar", Theme.Ok)
 			if UI.DexButton then
-				UI.DexButton.Text = "Dex ✓"
+				UI.DexButton.Text = "Dex OK"
 				UI.DexButton.TextColor3 = Theme.Ok
 			end
 			return true
@@ -28557,153 +28559,47 @@ do
 			end
 		end)
 
-		-- Zoom via UIScale so text never gets clipped by fixed pixel rows
-		UI.Scale = New("UIScale", {
-			Scale = AI.Config.UIScale or 1,
-			Parent = Panel,
-		})
-
-		--// Ukuran panel: drag grip di pojok kanan-bawah, ukuran disimpan
-		local MinW, MinH = 360, 240
-
-		local function MaxPanelSize()
-			local Size = MainFrame.AbsoluteSize
-			if Size.X < 10 or Size.Y < 10 then
-				Size = Vector2.new(640, 420)
-			end
-			-- Panel punya UIScale: offset Size diukur sebelum di-scale,
-			-- jadi batas maksimum harus dibagi scale biar tidak keluar jendela.
-			local Scale = (AI.Config.UIScale or 1)
-			if Scale < 0.2 then
-				Scale = 1
-			end
-			return math.max(MinW, math.floor(Size.X / Scale)), math.max(MinH, math.floor((Size.Y - 36) / Scale))
-		end
-
-		local function ApplyPanelSize(W, H, Remember)
-			local MaxW, MaxH = MaxPanelSize()
-			W = math.clamp(math.floor(W), MinW, MaxW)
-			H = math.clamp(math.floor(H), MinH, MaxH)
-			Panel.Size = UDim2.fromOffset(W, H)
-			if Remember ~= false then
-				AI.Config.PanelW, AI.Config.PanelH = W, H
-			end
-		end
-		AI.ApplyPanelSize = ApplyPanelSize
+		-- Ukuran panel selalu mengikuti jendela Cobalt. Resize = tarik tepi/pojok
+		-- jendela Cobalt (seperti desktop). Handle resize Cobalt ada di ZIndex 9e6,
+		-- panel ini di bawahnya, jadi handle tetap bisa ditarik.
+		AI.Config.Fullscreen = false
 
 		local function SyncBounds()
-			if AI.Config.Fullscreen then
-				Panel.Position = UDim2.fromOffset(0, 0)
-				Panel.Size = UDim2.new(1, 0, 1, 0)
-				return
-			end
 			Panel.Position = UDim2.new(0, 0, 0, 36)
-			local CustomW = AI.Config.PanelW or 0
-			local CustomH = AI.Config.PanelH or 0
-			if CustomW > 0 and CustomH > 0 then
-				ApplyPanelSize(CustomW, CustomH, false)
-			else
-				Panel.Size = UDim2.new(1, 0, 1, -36)
-			end
+			Panel.Size = UDim2.new(1, 0, 1, -36)
 		end
 		AI.SyncBounds = SyncBounds
 		SyncBounds()
 
-		pcall(function()
-			MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(SyncBounds)
-		end)
-
-		local Grip = New("TextButton", {
-			Name = "CobaltAIResizeGrip",
-			AnchorPoint = Vector2.new(1, 1),
-			BackgroundTransparency = 1,
-			Position = UDim2.new(1, -2, 1, -2),
-			Size = UDim2.fromOffset(22, 22),
-			Text = "◢",
-			TextColor3 = Theme.Muted,
-			TextSize = 13,
-			Font = Enum.Font.GothamBold,
-			AutoButtonColor = false,
-			ZIndex = Z(46),
-			Parent = Panel,
-		})
-
+		-- Wrap ulang teks chat setelah lebar berhenti berubah (debounce)
 		do
-			local OkUIS, UIS = pcall(function()
-				return game:GetService("UserInputService")
-			end)
-			local Dragging = false
-			local DragStart, DragSize
-			local MoveConn, EndConn
+			local LastChange = 0
+			local Waiting = false
+			local LastWidth = math.floor(Panel.AbsoluteSize.X)
 
-			local function StopDrag()
-				Dragging = false
-				if MoveConn then
-					MoveConn:Disconnect()
-					MoveConn = nil
+			local function Check()
+				if os.clock() - LastChange < 0.25 then
+					task.delay(0.25, Check)
+					return
 				end
-				if EndConn then
-					EndConn:Disconnect()
-					EndConn = nil
-				end
-				Grip.TextColor3 = Theme.Muted
-				AI.Config.PanelW = Panel.AbsoluteSize.X
-				AI.Config.PanelH = Panel.AbsoluteSize.Y
-				SaveConfig()
-				if AI.Rerender then
-					AI.Rerender()
+				Waiting = false
+				local Width = math.floor(Panel.AbsoluteSize.X)
+				if math.abs(Width - LastWidth) >= 8 then
+					LastWidth = Width
+					if AI.Rerender then
+						AI.Rerender()
+					end
 				end
 			end
 
-			Grip.InputBegan:Connect(function(Input)
-				if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
-					return
-				end
-				if AI.Config.Fullscreen then
-					AI.SetStatus("keluar dari fullscreen dulu untuk mengubah ukuran", Theme.Muted)
-					return
-				end
-				Dragging = true
-				DragStart = Vector2.new(Input.Position.X, Input.Position.Y)
-				DragSize = Vector2.new(Panel.AbsoluteSize.X, Panel.AbsoluteSize.Y)
-				Grip.TextColor3 = Theme.Accent
-
-				if OkUIS and UIS then
-					MoveConn = UIS.InputChanged:Connect(function(Move)
-						if not Dragging then
-							return
-						end
-						if Move.UserInputType ~= Enum.UserInputType.MouseMovement and Move.UserInputType ~= Enum.UserInputType.Touch then
-							return
-						end
-						local Delta = Vector2.new(Move.Position.X, Move.Position.Y) - DragStart
-						ApplyPanelSize(DragSize.X + Delta.X, DragSize.Y + Delta.Y, false)
-					end)
-					EndConn = UIS.InputEnded:Connect(function(End)
-						if End.UserInputType == Enum.UserInputType.MouseButton1 or End.UserInputType == Enum.UserInputType.Touch then
-							StopDrag()
-						end
-					end)
-				end
-			end)
-
-			Grip.InputChanged:Connect(function(Input)
-				if Dragging or (OkUIS and UIS) then
-					return
-				end
-				if Input.UserInputType ~= Enum.UserInputType.MouseMovement then
-					return
-				end
-				local Delta = Vector2.new(Input.Position.X, Input.Position.Y) - DragStart
-				ApplyPanelSize(DragSize.X + Delta.X, DragSize.Y + Delta.Y, false)
-			end)
-
-			Grip.InputEnded:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if Dragging then
-						StopDrag()
+			pcall(function()
+				Panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+					LastChange = os.clock()
+					if not Waiting then
+						Waiting = true
+						task.delay(0.25, Check)
 					end
-				end
+				end)
 			end)
 		end
 
@@ -28728,10 +28624,11 @@ do
 			Parent = Header,
 		})
 
+		-- Status: baris sendiri tepat di atas kotak input (tidak lagi menumpuk di header)
 		UI.StatusLabel = New("TextLabel", {
 			BackgroundTransparency = 1,
-			Position = UDim2.new(0, 96, 0, 0),
-			Size = UDim2.new(1, -566, 1, 0),
+			Position = UDim2.new(0, 12, 1, -66),
+			Size = UDim2.new(1, -24, 0, 16),
 			Text = "siap",
 			TextColor3 = Theme.Muted,
 			TextSize = 11,
@@ -28739,20 +28636,20 @@ do
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 			ZIndex = Z(32),
-			Parent = Header,
+			Parent = Panel,
 		})
 
 		-- Chip model: selalu ikut model yang aktif (dulu label ini diam di gpt-4o-mini)
 		UI.ModelChip = New("TextLabel", {
 			BackgroundTransparency = 1,
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -450, 0.5, 0),
-			Size = UDim2.fromOffset(108, 16),
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 92, 0.5, 0),
+			Size = UDim2.fromOffset(130, 16),
 			Text = AI.Config.Model,
 			TextColor3 = Theme.Accent,
 			TextSize = 10,
 			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Right,
+			TextXAlignment = Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 			ZIndex = Z(32),
 			Parent = Header,
@@ -28762,7 +28659,7 @@ do
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -6, 0.5, 0),
-			Size = UDim2.fromOffset(436, 26),
+			Size = UDim2.fromOffset(340, 26),
 			ZIndex = Z(32),
 			Parent = Header,
 		}, {
@@ -28794,40 +28691,29 @@ do
 			return Button
 		end
 
-		-- zoom controls
-		HeaderButton("A-", 1, 26, function()
-			AI.SetScale((AI.Config.UIScale or 1) - 0.1)
-		end)
-		HeaderButton("A+", 2, 26, function()
-			AI.SetScale((AI.Config.UIScale or 1) + 0.1)
-		end)
-
-		UI.DexButton = HeaderButton("Dex", 3, 44, function()
+		UI.DexButton = HeaderButton("Dex", 1, 44, function()
 			AI.LoadDex()
 		end)
-		HeaderButton("Cari Dex", 4, 64, function()
+		HeaderButton("Cari Dex", 2, 64, function()
 			AI.PickDex()
 		end)
-		HeaderButton("Konteks", 5, 62, function()
+		HeaderButton("Konteks", 3, 62, function()
 			AI.ShowPreview()
 		end)
-		HeaderButton("Bersihkan", 6, 66, function()
+		HeaderButton("Bersihkan", 4, 66, function()
 			AI.ClearChat()
 		end)
-		HeaderButton("Setelan", 7, 58, function()
+		HeaderButton("Setelan", 5, 58, function()
 			AI.ToggleSettings()
 		end)
-		HeaderButton("⤢", 8, 26, function()
-			AI.SetFullscreen(not AI.Config.Fullscreen)
-		end)
-		HeaderButton("✕", 9, 26, function()
+		HeaderButton("X", 6, 26, function()
 			AI.Close()
 		end)
 
 		local ChatArea = New("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 0, 0, 34),
-			Size = UDim2.new(1, 0, 1, -86),
+			Size = UDim2.new(1, 0, 1, -104),
 			ZIndex = Z(31),
 			Parent = Panel,
 		})
@@ -29461,13 +29347,8 @@ do
 		end
 	end
 
-	function AI.SetScale(Value)
-		Value = math.clamp(tonumber(Value) or 1, 0.6, 1.8)
-		AI.Config.UIScale = Value
-		if UI.Scale then
-			UI.Scale.Scale = Value
-		end
-		AI.SetStatus(("zoom %d%%"):format(math.floor(Value * 100 + 0.5)))
+	-- Zoom A-/A+ dihapus: perbesar/perkecil sekarang lewat tarik tepi jendela Cobalt.
+	function AI.SetScale()
 	end
 
 	function AI.RefreshThinkingUI()
@@ -29600,7 +29481,7 @@ do
 					"",
 					"- Tanya bebas: *\"tolong check data nembaknya di mana?\"*",
 					"- Minta script: *\"buatkan script auto-farm dari remote yang ada\"*",
-					"- **Drag mouse** untuk memilih teks, **klik kanan** → `Copy seleksi`.",
+					"- **Drag mouse** untuk memilih teks, **klik kanan** -> `Copy seleksi`.",
 					"- Tombol `A-` / `A+` untuk zoom, `Dex` untuk mengaktifkan Dex.",
 					"",
 					"Atur API key lewat **Setelan**.",
@@ -29677,7 +29558,7 @@ do
 						LayoutOrder = Index,
 						BackgroundColor3 = Theme.Card,
 						Size = UDim2.new(1, 0, 0, 22),
-						Text = Supports and (Id .. "  ⚡") or Id,
+						Text = Supports and (Id .. "  (thinking)") or Id,
 						TextColor3 = Id == AI.Config.Model and Theme.Accent or Theme.Text,
 						TextSize = 11,
 						Font = Enum.Font.Code,
@@ -29787,11 +29668,10 @@ do
 		if not UI.Panel then
 			return
 		end
-		AI.Config.Fullscreen = On and true or false
+		AI.Config.Fullscreen = false
 		if AI.SyncBounds then
 			AI.SyncBounds()
 		end
-		AI.SetStatus(On and "fullscreen" or "ukuran normal", Theme.Muted)
 		AI.Rerender()
 	end
 
@@ -29812,7 +29692,7 @@ do
 		end
 
 		if AI.Config.ApiKey == "" then
-			AddBubble("error", "**API key belum diisi.** Buka `Setelan` → isi API key → `Simpan`.")
+			AddBubble("error", "**API key belum diisi.** Buka `Setelan` > isi API key > `Simpan`.")
 			AI.ToggleSettings(true)
 			return
 		end
