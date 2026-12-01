@@ -25845,17 +25845,17 @@ for _, ScriptRef in next, ScriptsToRun do
 end
 
 -- ══════════════════════════════════════════════════════════════════════════════
---  COBALT AI ASSISTANT  v3.3  (tombol kebuka + Dex bisa dipilih manual)
+--  COBALT AI ASSISTANT  v3.4  (fix ZIndex: chat & setelan kelihatan lagi)
 --  Chat AI yang membaca seluruh data Cobalt (remote, call, argumen, caller),
 --  isi map/workspace, dan (opsional) Dex. Bisa menulis script Roblox.
---  v3.3: tombol+panel balik ke MainFrame Cobalt dengan ZIndex di atas handle
---        resize (1e7), klik dipasang langsung, Dex bisa dipilih manual.
+--  v3.4: ZIndex anak panel dihitung dari satu base (Z(n)), jadi isi panel
+--        tidak tertimbun panel sendiri; tombol/panel tetap di atas handle resize.
 --        riwayat chat tanpa batas, thinking dicek beneran ke API (probe),
 --        Dex ikut satu file (bisa auto-load), spacing chat lebih lega.
 -- ══════════════════════════════════════════════════════════════════════════════
 do
 	local AI = {
-		Version = "3.3",
+		Version = "3.4",
 		Busy = false,
 		Messages = {},
 		Models = {},
@@ -25910,6 +25910,15 @@ do
 
 	-- Declared early: selection/context-menu/bubble code all close over these.
 	local UI = {}
+
+	-- Cobalt memasang handle resize transparan di dalam MainFrame dengan
+	-- ZIndex 9.000.000. Panel harus di ATAS itu supaya tidak menelan klik,
+	-- tapi isi panel harus di ATAS panel. Karena ZIndexBehavior Cobalt
+	-- "Sibling" (urutan global), semua ZIndex dihitung dari satu base.
+	local BASE_Z = 10000000
+	local function Z(N)
+		return BASE_Z + (N or 0)
+	end
 
 	--// ───────────────────────────── Helpers ───────────────────────────── \\--
 
@@ -27455,7 +27464,7 @@ do
 				Size = UDim2.new(1, 0, 0, 24),
 				Parent = Wrapper,
 			})
-			Spacer.ZIndex = 1
+			Spacer.ZIndex = Z(1)
 		end
 
 		local Holder = New("Frame", {
@@ -27468,7 +27477,7 @@ do
 		local Overlay = New("Frame", {
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 1, 0),
-			ZIndex = 1,
+			ZIndex = Z(1),
 			ClipsDescendants = false,
 			Parent = Holder,
 		})
@@ -27477,7 +27486,7 @@ do
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			ZIndex = 2,
+			ZIndex = Z(2),
 			Parent = Holder,
 		}, {
 			New("UIListLayout", {
@@ -27509,7 +27518,7 @@ do
 					TextYAlignment = Enum.TextYAlignment.Top,
 					TextWrapped = false,
 					TextTruncate = Enum.TextTruncate.None,
-					ZIndex = 2,
+					ZIndex = Z(2),
 					Parent = LinesFrame,
 				})
 
@@ -27654,7 +27663,7 @@ do
 									LabelPos.Y - OverlayPos.Y
 								),
 								Size = UDim2.fromOffset(X1 - X0, Record.label.AbsoluteSize.Y),
-								ZIndex = 1,
+								ZIndex = Z(1),
 								Parent = Hit.overlay,
 							})
 						end
@@ -27711,7 +27720,7 @@ do
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
 			Size = UDim2.fromOffset(190, #Items * 26 + 8),
-			ZIndex = 200,
+			ZIndex = Z(200),
 			Parent = UI.Panel,
 		})
 		Round(Menu, 6)
@@ -27741,7 +27750,7 @@ do
 				Font = Enum.Font.Gotham,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				AutoButtonColor = false,
-				ZIndex = 201,
+				ZIndex = Z(201),
 				Parent = Menu,
 			})
 			Round(Button, 4)
@@ -27805,7 +27814,7 @@ do
 			BackgroundColor3 = IsUser and Theme.User or Theme.Card,
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = UI.MessagesFrame,
 		})
 		Round(BubbleFrame, 8)
@@ -27827,7 +27836,7 @@ do
 			LayoutOrder = 1,
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 0, 16),
-			ZIndex = 33,
+			ZIndex = Z(33),
 			Parent = BubbleFrame,
 		})
 
@@ -27839,7 +27848,7 @@ do
 			TextSize = 10,
 			Font = Enum.Font.GothamBold,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 34,
+			ZIndex = Z(34),
 			Parent = HeadRow,
 		})
 
@@ -27862,7 +27871,7 @@ do
 			TextSize = 9,
 			Font = Enum.Font.Gotham,
 			AutoButtonColor = false,
-			ZIndex = 34,
+			ZIndex = Z(34),
 			Parent = HeadRow,
 		})
 		CopyButton.MouseEnter:Connect(function()
@@ -27881,7 +27890,7 @@ do
 			BackgroundTransparency = 1,
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			ZIndex = 33,
+			ZIndex = Z(33),
 			Parent = BubbleFrame,
 		}, {
 			New("UIListLayout", {
@@ -28489,7 +28498,6 @@ do
 		-- koordinatnya sama persis dengan jendela Cobalt, jadi posisinya pas.
 		-- Supaya klik tidak "dimakan" handle resize Cobalt (ZIndex 9e6),
 		-- tombol & panel pakai ZIndex di atas itu.
-		local TOP_Z = 1e7
 
 		local AiButton = New("TextButton", {
 			Name = "CobaltAIButton",
@@ -28504,7 +28512,7 @@ do
 			AutoButtonColor = false,
 			Active = true,
 			Selectable = true,
-			ZIndex = TOP_Z,
+			ZIndex = Z(1000),
 			Parent = MainFrame,
 		})
 		Round(AiButton, 5)
@@ -28517,6 +28525,13 @@ do
 		end)
 		UI.AiButton = AiButton
 
+		-- PENTING: ScreenGui Cobalt pakai ZIndexBehavior.Sibling, artinya ZIndex
+		-- diurutkan GLOBAL, bukan per-parent. Kalau panel diberi ZIndex raksasa
+		-- (mis. 1e7) sementara isinya 30-46, panel akan menutupi isinya sendiri:
+		-- chat kelihatan kosong dan tombol Setelan tidak bisa diklik.
+		-- Jadi panel pakai base kecil yang masih di atas konten Cobalt (0-9),
+		-- dan semua anaknya memakai base + offset.
+
 		local Panel = New("Frame", {
 			Name = "CobaltAIPanel",
 			BackgroundColor3 = Theme.Bg,
@@ -28524,7 +28539,7 @@ do
 			Position = UDim2.new(0, 0, 0, 36),
 			Size = UDim2.new(1, 0, 1, -36),
 			Visible = false,
-			ZIndex = TOP_Z,
+			ZIndex = Z(0),
 			ClipsDescendants = true,
 			Parent = MainFrame,
 		})
@@ -28609,7 +28624,7 @@ do
 			TextSize = 13,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
-			ZIndex = 46,
+			ZIndex = Z(46),
 			Parent = Panel,
 		})
 
@@ -28696,7 +28711,7 @@ do
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
 			Size = UDim2.new(1, 0, 0, 34),
-			ZIndex = 31,
+			ZIndex = Z(31),
 			Parent = Panel,
 		})
 
@@ -28709,7 +28724,7 @@ do
 			TextSize = 14,
 			Font = Enum.Font.GothamBold,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = Header,
 		})
 
@@ -28723,7 +28738,7 @@ do
 			Font = Enum.Font.Gotham,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = Header,
 		})
 
@@ -28739,7 +28754,7 @@ do
 			Font = Enum.Font.Code,
 			TextXAlignment = Enum.TextXAlignment.Right,
 			TextTruncate = Enum.TextTruncate.AtStart,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = Header,
 		})
 
@@ -28748,7 +28763,7 @@ do
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -6, 0.5, 0),
 			Size = UDim2.fromOffset(436, 26),
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = Header,
 		}, {
 			New("UIListLayout", {
@@ -28770,7 +28785,7 @@ do
 				TextSize = 11,
 				Font = Enum.Font.GothamMedium,
 				AutoButtonColor = false,
-				ZIndex = 33,
+				ZIndex = Z(33),
 				Parent = HeaderButtons,
 			})
 			Round(Button, 4)
@@ -28813,7 +28828,7 @@ do
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 0, 0, 34),
 			Size = UDim2.new(1, 0, 1, -86),
-			ZIndex = 31,
+			ZIndex = Z(31),
 			Parent = Panel,
 		})
 		UI.ChatArea = ChatArea
@@ -28827,7 +28842,7 @@ do
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 3,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
-			ZIndex = 31,
+			ZIndex = Z(31),
 			Parent = ChatArea,
 		}, {
 			New("UIPadding", {
@@ -28846,7 +28861,7 @@ do
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 10, 1, -34),
 			Size = UDim2.new(1, -20, 0, 26),
-			ZIndex = 31,
+			ZIndex = Z(31),
 			Parent = ChatArea,
 		}, {
 			New("UIListLayout", {
@@ -28866,7 +28881,7 @@ do
 				TextSize = 11,
 				Font = Enum.Font.Gotham,
 				AutoButtonColor = false,
-				ZIndex = 32,
+				ZIndex = Z(32),
 				Parent = Chips,
 			})
 			Round(Button, 11)
@@ -28894,7 +28909,7 @@ do
 			BorderSizePixel = 0,
 			Position = UDim2.new(0, 0, 1, -48),
 			Size = UDim2.new(1, 0, 0, 48),
-			ZIndex = 31,
+			ZIndex = Z(31),
 			Parent = Panel,
 		})
 
@@ -28911,7 +28926,7 @@ do
 			TextXAlignment = Enum.TextXAlignment.Left,
 			ClearTextOnFocus = false,
 			MultiLine = false,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = InputBar,
 		}, {
 			New("UIPadding", {
@@ -28931,7 +28946,7 @@ do
 			TextSize = 12,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
-			ZIndex = 32,
+			ZIndex = Z(32),
 			Parent = InputBar,
 		})
 		Round(UI.SendButton, 6)
@@ -28951,7 +28966,7 @@ do
 			Position = UDim2.new(0, 0, 0, 34),
 			Size = UDim2.new(1, 0, 1, -34),
 			Visible = false,
-			ZIndex = 40,
+			ZIndex = Z(40),
 			Parent = Panel,
 		})
 		UI.SettingsPane = SettingsPane
@@ -28963,7 +28978,7 @@ do
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 3,
 			BorderSizePixel = 0,
-			ZIndex = 40,
+			ZIndex = Z(40),
 			Parent = SettingsPane,
 		}, {
 			New("UIPadding", {
@@ -28989,7 +29004,7 @@ do
 				Font = Enum.Font.Gotham,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				TextWrapped = true,
-				ZIndex = 41,
+				ZIndex = Z(41),
 				Parent = SettingsScroll,
 			})
 		end
@@ -29007,7 +29022,7 @@ do
 				Font = Enum.Font.Code,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				ClearTextOnFocus = false,
-				ZIndex = 41,
+				ZIndex = Z(41),
 				Parent = SettingsScroll,
 			})
 			New("UIPadding", {
@@ -29027,7 +29042,7 @@ do
 			BackgroundTransparency = 1,
 			LayoutOrder = 3,
 			Size = UDim2.new(1, 0, 0, 22),
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		}, {
 			New("UIListLayout", {
@@ -29047,7 +29062,7 @@ do
 				TextSize = 10,
 				Font = Enum.Font.Gotham,
 				AutoButtonColor = false,
-				ZIndex = 42,
+				ZIndex = Z(42),
 				Parent = Presets,
 			})
 			Round(Button, 10)
@@ -29075,7 +29090,7 @@ do
 			BackgroundTransparency = 1,
 			LayoutOrder = 7,
 			Size = UDim2.new(1, 0, 0, 30),
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		})
 		local ModelBox = New("TextBox", {
@@ -29089,7 +29104,7 @@ do
 			Font = Enum.Font.Code,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			ClearTextOnFocus = false,
-			ZIndex = 42,
+			ZIndex = Z(42),
 			Parent = ModelRow,
 		}, {
 			New("UIPadding", {
@@ -29120,7 +29135,7 @@ do
 			TextSize = 11,
 			Font = Enum.Font.GothamMedium,
 			AutoButtonColor = false,
-			ZIndex = 42,
+			ZIndex = Z(42),
 			Parent = ModelRow,
 		})
 		Round(FetchButton, 6)
@@ -29134,7 +29149,7 @@ do
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 2,
 			BorderSizePixel = 0,
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		}, {
 			New("UIPadding", {
@@ -29155,7 +29170,7 @@ do
 			BackgroundTransparency = 1,
 			LayoutOrder = 10,
 			Size = UDim2.new(1, 0, 0, 24),
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		}, {
 			New("UIListLayout", {
@@ -29176,7 +29191,7 @@ do
 				TextSize = 11,
 				Font = Enum.Font.GothamMedium,
 				AutoButtonColor = false,
-				ZIndex = 42,
+				ZIndex = Z(42),
 				Parent = ThinkingRow,
 			})
 			Round(Button, 5)
@@ -29197,7 +29212,7 @@ do
 			TextSize = 11,
 			Font = Enum.Font.GothamMedium,
 			AutoButtonColor = false,
-			ZIndex = 42,
+			ZIndex = Z(42),
 			Parent = SettingsScroll,
 		})
 		Round(ProbeButton, 5)
@@ -29210,7 +29225,7 @@ do
 			BackgroundTransparency = 1,
 			LayoutOrder = 13,
 			Size = UDim2.new(1, 0, 0, 56),
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		}, {
 			New("UIGridLayout", {
@@ -29231,7 +29246,7 @@ do
 				TextSize = 11,
 				Font = Enum.Font.Gotham,
 				AutoButtonColor = false,
-				ZIndex = 42,
+				ZIndex = Z(42),
 				Parent = ToggleRow,
 			})
 			Round(Button, 5)
@@ -29292,7 +29307,7 @@ do
 			BackgroundTransparency = 1,
 			LayoutOrder = 14,
 			Size = UDim2.new(1, 0, 0, 30),
-			ZIndex = 41,
+			ZIndex = Z(41),
 			Parent = SettingsScroll,
 		}, {
 			New("UIListLayout", {
@@ -29312,7 +29327,7 @@ do
 				TextSize = 11,
 				Font = Enum.Font.GothamBold,
 				AutoButtonColor = false,
-				ZIndex = 42,
+				ZIndex = Z(42),
 				Parent = ActionRow,
 			})
 			Round(Button, 6)
@@ -29360,7 +29375,7 @@ do
 			Position = UDim2.new(0, 0, 0, 34),
 			Size = UDim2.new(1, 0, 1, -34),
 			Visible = false,
-			ZIndex = 50,
+			ZIndex = Z(50),
 			Parent = Panel,
 		})
 
@@ -29373,7 +29388,7 @@ do
 			TextSize = 12,
 			Font = Enum.Font.GothamBold,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 51,
+			ZIndex = Z(51),
 			Parent = UI.Preview,
 		})
 
@@ -29387,7 +29402,7 @@ do
 			TextSize = 11,
 			Font = Enum.Font.GothamMedium,
 			AutoButtonColor = false,
-			ZIndex = 51,
+			ZIndex = Z(51),
 			Parent = UI.Preview,
 		})
 		Round(ClosePreview, 5)
@@ -29403,7 +29418,7 @@ do
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 3,
 			BorderSizePixel = 0,
-			ZIndex = 51,
+			ZIndex = Z(51),
 			Parent = UI.Preview,
 		})
 		Round(PreviewScroll, 6)
@@ -29427,7 +29442,7 @@ do
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Top,
 			TextWrapped = true,
-			ZIndex = 52,
+			ZIndex = Z(52),
 			Parent = PreviewScroll,
 		})
 
@@ -29668,7 +29683,7 @@ do
 						Font = Enum.Font.Code,
 						TextXAlignment = Enum.TextXAlignment.Left,
 						AutoButtonColor = false,
-						ZIndex = 42,
+						ZIndex = Z(42),
 						Parent = UI.ModelList,
 					})
 					Round(Button, 4)
