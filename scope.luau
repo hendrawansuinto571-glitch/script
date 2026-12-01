@@ -25845,18 +25845,20 @@ for _, ScriptRef in next, ScriptsToRun do
 end
 
 
-
 -- ══════════════════════════════════════════════════════════════════════════════
---  COBALT AI ASSISTANT  v1.0  (add-on, tidak mengubah logika Cobalt)
---  Chat AI yang bisa membaca seluruh data Cobalt: remote, call, argumen, caller.
---  API: OpenAI-compatible (https://api.cosmosin.io/v1, https://garinc.my.id/v1, …)
+--  COBALT AI ASSISTANT  v2.0  (add-on, tidak mengubah logika Cobalt)
+--  Chat AI yang bisa membaca seluruh data Cobalt.
+--  v2: RichText markdown (bold/italic/warna/code), seleksi drag mouse,
+--      klik kanan → copy, syntax highlight kode.
 -- ══════════════════════════════════════════════════════════════════════════════
 do
 	local AI = {
-		Version = "1.0",
+		Version = "2.0",
 		Busy = false,
 		Messages = {},
 		Models = {},
+		Bubbles = {},
+		Selection = nil,
 		Config = {
 			BaseUrl = "https://api.cosmosin.io/v1",
 			ApiKey = "",
@@ -25874,6 +25876,7 @@ do
 		Panel = Color3.fromRGB(17, 17, 17),
 		Card = Color3.fromRGB(26, 26, 26),
 		CardHover = Color3.fromRGB(35, 35, 35),
+		CodeBg = Color3.fromRGB(18, 20, 24),
 		Stroke = Color3.fromRGB(40, 40, 40),
 		Text = Color3.fromRGB(232, 232, 232),
 		Muted = Color3.fromRGB(148, 148, 148),
@@ -25881,9 +25884,13 @@ do
 		User = Color3.fromRGB(40, 52, 78),
 		Err = Color3.fromRGB(240, 96, 96),
 		Ok = Color3.fromRGB(120, 210, 150),
+		Sel = Color3.fromRGB(70, 110, 190),
 	}
 
 	local ConfigPath = "CobaltAI/config.json"
+
+	-- Declared early: the selection/context-menu/bubble code below all close over it.
+	local UI = {}
 
 	--// ───────────────────────────── Helpers ───────────────────────────── \\--
 
@@ -25968,6 +25975,35 @@ do
 		end
 		return nil
 	end
+
+	local function CopyToClipboard(Text)
+		Text = tostring(Text or "")
+		if Text == "" then
+			return false
+		end
+		local Fns = {
+			function()
+				setclipboard(Text)
+			end,
+			function()
+				toclipboard(Text)
+			end,
+			function()
+				if syn and syn.write_clipboard then
+					syn.write_clipboard(Text)
+				end
+			end,
+		}
+		for _, Fn in ipairs(Fns) do
+			local Ok = pcall(Fn)
+			if Ok then
+				return true
+			end
+		end
+		return false
+	end
+
+	AI.Copy = CopyToClipboard
 
 	--// ───────────────────────────── HTTP ───────────────────────────── \\--
 
@@ -26160,12 +26196,10 @@ do
 		end
 
 		local StartTime = (Shared and Shared.CobaltStartTime) or tick()
-		local PlaceId = game.PlaceId
-		local JobId = game.JobId
 		local Player = Shared and Shared.LocalPlayer
 
 		Push("== COBALT SNAPSHOT ==")
-		Push(("game=%s | placeId=%s | jobId=%s"):format(tostring(game.Name), tostring(PlaceId), tostring(JobId)))
+		Push(("game=%s | placeId=%s | jobId=%s"):format(tostring(game.Name), tostring(game.PlaceId), tostring(game.JobId)))
 		Push(("player=%s | executor=%s | uptime=%.1fs"):format(
 			Player and Player.Name or "?",
 			tostring(Shared and Shared.ExecutorName or "?"),
@@ -26185,20 +26219,17 @@ do
 			return table.concat(Lines, "\n")
 		end
 
-		--// Index nama remote dulu supaya tidak ada yang tidak terlihat \\--
 		local Names = {}
 		for Index, Entry in ipairs(Remotes) do
 			if Index > 400 then
 				break
 			end
-			local Name = tostring(Entry.Log.Instance.Name)
-			table.insert(Names, ("%s%s"):format(Entry.Direction == "Outgoing" and ">" or "<", Name))
+			table.insert(Names, ("%s%s"):format(Entry.Direction == "Outgoing" and ">" or "<", tostring(Entry.Log.Instance.Name)))
 		end
 		Push("")
 		Push("== DAFTAR NAMA REMOTE (out=> / in=<) ==")
 		Push(table.concat(Names, ", "))
 
-		--// Detail per remote \\--
 		Push("")
 		Push("== DETAIL REMOTE (urut dari paling sering dipanggil) ==")
 
@@ -26262,7 +26293,6 @@ do
 			Push(("… total %d remote, %d ditampilkan penuh"):format(#Remotes, Shown))
 		end
 
-		--// Timeline terakhir \\--
 		Push("")
 		Push("== AKTIVITAS TERAKHIR ==")
 		local Timeline = {}
@@ -26336,10 +26366,1354 @@ do
 	AI.SaveConfig = SaveConfig
 	AI.LoadConfig = LoadConfig
 
-	AI.SaveConfig = SaveConfig
-	AI.LoadConfig = LoadConfig
+	--// ───────────────────────── RichText palette ───────────────────────── \\--
 
-	--// ───────────────────────────── System prompt ───────────────────────────── \\--
+	local Palette = {
+		Text = "#e6e6e6",
+		Muted = "#9aa0a6",
+		Code = "#7ee787",
+		Link = "#6ea8fe",
+		Keyword = "#ff7b72",
+		String = "#a5d6ff",
+		Number = "#ffa657",
+		Comment = "#8b949e",
+		Add = "#3fb950",
+		Del = "#ff7b72",
+		Heading = "#8ab4ff",
+		InlineCode = "#7ee787",
+	}
+
+	local NamedColor = {
+		blue = "#6ea8fe",
+		red = "#ff7b72",
+		green = "#3fb950",
+		yellow = "#e3b341",
+		orange = "#ffa657",
+		purple = "#bc8cff",
+		pink = "#ff9bce",
+		cyan = "#56d4dd",
+		gray = "#9aa0a6",
+		grey = "#9aa0a6",
+		white = "#ffffff",
+		black = "#000000",
+	}
+
+	local function ResolveColor(Name)
+		if not Name then
+			return nil
+		end
+		local Clean = tostring(Name):gsub("[^%w#]", "")
+		if Clean:match("^#%x%x%x%x%x%x$") then
+			return Clean
+		end
+		if Clean:match("^%x%x%x%x%x%x$") then
+			return "#" .. Clean
+		end
+		return NamedColor[Clean:lower()]
+	end
+
+	local Escapes = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }
+
+	local function Escape(Text)
+		return (tostring(Text):gsub("[&<>\"]", Escapes))
+	end
+
+	--// ───────────────────────── Inline markdown ───────────────────────── \\--
+
+	local function ParseInline(Text)
+		local Runs = {}
+		local Buffer = {}
+		local Style = { bold = false, italic = false, strike = false, code = false, color = nil }
+
+		local function Flush()
+			if #Buffer == 0 then
+				return
+			end
+			local Piece = table.concat(Buffer)
+			Buffer = {}
+			table.insert(Runs, {
+				text = Piece,
+				bold = Style.bold,
+				italic = Style.italic,
+				strike = Style.strike,
+				code = Style.code,
+				color = Style.color,
+			})
+		end
+
+		local Index, Length = 1, #Text
+		while Index <= Length do
+			local Rest = Text:sub(Index)
+			local Char = Rest:sub(1, 1)
+
+			if Char == "\\" and Length >= Index + 1 then
+				table.insert(Buffer, Rest:sub(2, 2))
+				Index = Index + 2
+				continue
+			end
+
+			local Tag = Rest:match("^<[%w/=\"'#%s%-_:%.=]+>")
+			if Tag then
+				local Lower = Tag:lower()
+				local ColorValue = Tag:match("#%x%x%x%x%x%x") or Tag:match("color%s*=%s*[\"']?([%w#]+)")
+				if Lower:find("^<color") or Lower:find("^<font") then
+					if ColorValue then
+						Flush()
+						Style.color = ResolveColor(ColorValue)
+						Index = Index + #Tag
+						continue
+					end
+				elseif Lower == "</color>" or Lower == "</font>" then
+					Flush()
+					Style.color = nil
+					Index = Index + #Tag
+					continue
+				elseif Lower == "<b>" or Lower == "<strong>" then
+					Flush()
+					Style.bold = true
+					Index = Index + #Tag
+					continue
+				elseif Lower == "</b>" or Lower == "</strong>" then
+					Flush()
+					Style.bold = false
+					Index = Index + #Tag
+					continue
+				elseif Lower == "<i>" or Lower == "<em>" then
+					Flush()
+					Style.italic = true
+					Index = Index + #Tag
+					continue
+				elseif Lower == "</i>" or Lower == "</em>" then
+					Flush()
+					Style.italic = false
+					Index = Index + #Tag
+					continue
+				elseif Lower == "<s>" or Lower == "</s>" then
+					Flush()
+					Style.strike = Lower == "<s>"
+					Index = Index + #Tag
+					continue
+				elseif Lower == "<code>" or Lower == "</code>" then
+					Flush()
+					Style.code = Lower == "<code>"
+					Index = Index + #Tag
+					continue
+				elseif Lower == "<br>" or Lower == "<br/>" or Lower == "<br />" then
+					table.insert(Buffer, " ")
+					Index = Index + #Tag
+					continue
+				end
+			end
+
+			if Rest:sub(1, 2) == "**" then
+				Flush()
+				Style.bold = not Style.bold
+				Index = Index + 2
+				continue
+			elseif Rest:sub(1, 2) == "__" then
+				Flush()
+				Style.bold = not Style.bold
+				Index = Index + 2
+				continue
+			elseif Rest:sub(1, 2) == "~~" then
+				Flush()
+				Style.strike = not Style.strike
+				Index = Index + 2
+				continue
+			elseif Char == "`" then
+				Flush()
+				Style.code = not Style.code
+				Index = Index + 1
+				continue
+			elseif Char == "*" then
+				Flush()
+				Style.italic = not Style.italic
+				Index = Index + 1
+				continue
+			elseif Char == "_" then
+				local Prev = Index > 1 and Text:sub(Index - 1, Index - 1) or ""
+				if not Prev:match("%w") then
+					Flush()
+					Style.italic = not Style.italic
+					Index = Index + 1
+					continue
+				end
+			elseif Char == "[" then
+				local Label, Url = Rest:match("^%[([^%]]*)%]%(([^%)]*)%)")
+				if Label then
+					Flush()
+					table.insert(Runs, {
+						text = Label,
+						link = Url,
+						bold = Style.bold,
+						italic = Style.italic,
+						color = Palette.Link,
+					})
+					Index = Index + #Label + #Url + 4
+					continue
+				end
+			end
+
+			table.insert(Buffer, Char)
+			Index = Index + 1
+		end
+
+		Flush()
+
+		local Offset = 0
+		for _, Run in ipairs(Runs) do
+			Run.start = Offset + 1
+			Run.stop = Offset + #Run.text
+			Offset = Offset + #Run.text
+		end
+
+		return Runs
+	end
+
+	local function RenderRuns(Runs, From, To)
+		local Parts = {}
+		for _, Run in ipairs(Runs) do
+			local S = math.max(From, Run.start)
+			local E = math.min(To, Run.stop)
+			if S <= E then
+				local Piece = Escape(Run.text:sub(S - Run.start + 1, E - Run.start + 1))
+				if Run.code then
+					Piece = '<font color="' .. Palette.InlineCode .. '">' .. Piece .. "</font>"
+				elseif Run.color then
+					Piece = '<font color="' .. Run.color .. '">' .. Piece .. "</font>"
+				end
+				if Run.link then
+					Piece = "<u>" .. Piece .. "</u>"
+				end
+				if Run.bold then
+					Piece = "<b>" .. Piece .. "</b>"
+				end
+				if Run.italic then
+					Piece = "<i>" .. Piece .. "</i>"
+				end
+				if Run.strike then
+					Piece = "<s>" .. Piece .. "</s>"
+				end
+				table.insert(Parts, Piece)
+			end
+		end
+		return table.concat(Parts)
+	end
+
+	--// ───────────────────────── Code highlighting ───────────────────────── \\--
+
+	local LuaKeywords = {}
+	for _, Word in ipairs({
+		"local", "function", "end", "if", "then", "else", "elseif", "for", "while",
+		"do", "return", "break", "continue", "and", "or", "not", "nil", "true",
+		"false", "in", "repeat", "until", "type", "export", "self", "elseif",
+	}) do
+		LuaKeywords[Word] = true
+	end
+
+	local function ColorizeCode(Line, Lang)
+		local Runs = {}
+		local function Add(Text, Color)
+			if #Text > 0 then
+				table.insert(Runs, { text = Text, color = Color })
+			end
+		end
+
+		if Lang == "diff" then
+			local First = Line:sub(1, 1)
+			local Color = Palette.Muted
+			if First == "+" then
+				Color = Palette.Add
+			elseif First == "-" then
+				Color = Palette.Del
+			end
+			Add(Line, Color)
+			return Runs
+		end
+
+		if Lang == "lua" or Lang == "luau" then
+			local Index, Length = 1, #Line
+			while Index <= Length do
+				local Rest = Line:sub(Index)
+				if Rest:sub(1, 2) == "--" then
+					Add(Rest, Palette.Comment)
+					break
+				end
+				local Quote = Rest:sub(1, 1)
+				if Quote == '"' or Quote == "'" then
+					local EndPos = Rest:find(Quote, 2, true)
+					local Piece = EndPos and Rest:sub(1, EndPos) or Rest
+					Add(Piece, Palette.String)
+					Index = Index + #Piece
+					continue
+				end
+				local Word = Rest:match("^[%a_][%w_]*")
+				if Word then
+					Add(Word, LuaKeywords[Word] and Palette.Keyword or nil)
+					Index = Index + #Word
+					continue
+				end
+				local Num = Rest:match("^%d+%.?%d*")
+				if Num then
+					Add(Num, Palette.Number)
+					Index = Index + #Num
+					continue
+				end
+				Add(Rest:sub(1, 1), nil)
+				Index = Index + 1
+			end
+			return Runs
+		end
+
+		Add(Line, nil)
+		return Runs
+	end
+
+	--// ───────────────────────── Block parser ───────────────────────── \\--
+
+	local function ParseMarkdown(Text)
+		local Blocks = {}
+		local Lines = {}
+		for Line in (tostring(Text) .. "\n"):gmatch("([^\n]*)\n") do
+			table.insert(Lines, Line)
+		end
+
+		local Index = 1
+		while Index <= #Lines do
+			local Line = Lines[Index]
+
+			if Line:match("^%s*```") then
+				local Lang = Line:match("^%s*```(%w*)")
+				local Body = {}
+				Index = Index + 1
+				while Index <= #Lines and not Lines[Index]:match("^%s*```") do
+					table.insert(Body, Lines[Index])
+					Index = Index + 1
+				end
+				Index = Index + 1
+				table.insert(Blocks, {
+					kind = "code",
+					lang = (Lang and Lang ~= "" and Lang:lower() or nil),
+					lines = Body,
+				})
+				continue
+			end
+
+			local HeadingLevel, HeadingText = Line:match("^(#+)%s+(.*)$")
+			if HeadingLevel then
+				table.insert(Blocks, { kind = "heading", level = #HeadingLevel, text = HeadingText })
+				Index = Index + 1
+				continue
+			end
+
+			if Line:match("^%s*[-%*_][%-%*_][%-%*_]+%s*$") then
+				table.insert(Blocks, { kind = "hr" })
+				Index = Index + 1
+				continue
+			end
+
+			local BulletText = Line:match("^%s*[-%*%+]%s+(.*)$")
+			if BulletText then
+				table.insert(Blocks, { kind = "bullet", text = BulletText })
+				Index = Index + 1
+				continue
+			end
+
+			local NumberText = Line:match("^%s*%d+[%.%)]%s+(.*)$")
+			if NumberText then
+				table.insert(Blocks, { kind = "bullet", text = NumberText })
+				Index = Index + 1
+				continue
+			end
+
+			local QuoteText = Line:match("^%s*>%s?(.*)$")
+			if QuoteText then
+				table.insert(Blocks, { kind = "quote", text = QuoteText })
+				Index = Index + 1
+				continue
+			end
+
+			if Line:match("^%s*$") then
+				table.insert(Blocks, { kind = "space" })
+				Index = Index + 1
+				continue
+			end
+
+			table.insert(Blocks, { kind = "text", text = Line })
+			Index = Index + 1
+		end
+
+		return Blocks
+	end
+
+	--// ───────────────────────── Measurement + wrap ───────────────────────── \\--
+
+	local FontCache = {}
+
+	local function ResolveFont(Kind)
+		if FontCache[Kind] ~= nil then
+			return FontCache[Kind]
+		end
+		local Face
+		local Ok, Res = pcall(function()
+			if Kind == "mono" then
+				return Font.fromEnum(Enum.Font.Code)
+			end
+			return Font.fromEnum(Enum.Font.Gotham)
+		end)
+		if Ok then
+			Face = Res
+		end
+		FontCache[Kind] = Face or false
+		return FontCache[Kind]
+	end
+
+	local MeasureCache = {}
+
+	local function MeasureWidth(Text, Kind, Size)
+		if Text == "" then
+			return 0
+		end
+		local Key = Kind .. "|" .. Size .. "|" .. Text
+		local Cached = MeasureCache[Key]
+		if Cached then
+			return Cached
+		end
+
+		local Width
+		local Shared = Services()
+		local Face = ResolveFont(Kind)
+
+		if Face and Shared and Shared.GetTextBounds then
+			local Ok, X = pcall(Shared.GetTextBounds, Text, Face, Size, 100000)
+			if Ok and type(X) == "number" and X > 0 then
+				Width = X
+			end
+		end
+
+		if not Width and Shared and Shared.TextService then
+			local Ok, Vec = pcall(function()
+				return Shared.TextService:GetTextSize(Text, Size, Enum.Font.Code, Vector2.new(100000, 1000))
+			end)
+			if Ok and type(Vec) == "table" and Vec.X then
+				Width = Vec.X
+			end
+		end
+
+		if not Width then
+			Width = #Text * Size * (Kind == "mono" and 0.6 or 0.54)
+		end
+
+		if #MeasureCache > 6000 then
+			table.clear(MeasureCache)
+		end
+		MeasureCache[Key] = Width
+		return Width
+	end
+
+	AI.MeasureWidth = MeasureWidth
+
+	local function SplitTokens(Plain, Kind, Size, MaxWidth)
+		local Tokens = {}
+		local Index, Length = 1, #Plain
+		while Index <= Length do
+			local SpacePos = Plain:find("%s", Index)
+			local WordEnd = SpacePos and (SpacePos - 1) or Length
+			local ChunkEnd = WordEnd
+			while ChunkEnd < Length and Plain:sub(ChunkEnd + 1, ChunkEnd + 1):match("%s") do
+				ChunkEnd = ChunkEnd + 1
+			end
+			table.insert(Tokens, { s = Index, e = ChunkEnd })
+			Index = ChunkEnd + 1
+		end
+
+		local Expanded = {}
+		for _, Token in ipairs(Tokens) do
+			local Text = Plain:sub(Token.s, Token.e)
+			local Width = MeasureWidth(Text, Kind, Size)
+			if Width > MaxWidth and #Text > 1 then
+				local CharWidth = Width / #Text
+				local PerLine = math.max(1, math.floor(MaxWidth / math.max(1, CharWidth)))
+				local Cursor = Token.s
+				while Cursor <= Token.e do
+					local Stop = math.min(Token.e, Cursor + PerLine - 1)
+					table.insert(Expanded, { s = Cursor, e = Stop })
+					Cursor = Stop + 1
+				end
+			else
+				table.insert(Expanded, Token)
+			end
+		end
+
+		return Expanded
+	end
+
+	local function WrapPlain(Plain, Kind, Size, MaxWidth)
+		local Visual = {}
+
+		if #Plain == 0 then
+			return { { s = 1, e = 0, tokens = {} } }
+		end
+
+		local Tokens = SplitTokens(Plain, Kind, Size, MaxWidth)
+		local Current = { s = nil, e = nil, width = 0, tokens = {} }
+
+		local function PushLine()
+			if Current.s then
+				table.insert(Visual, Current)
+			end
+			Current = { s = nil, e = nil, width = 0, tokens = {} }
+		end
+
+		for _, Token in ipairs(Tokens) do
+			local Text = Plain:sub(Token.s, Token.e)
+			local Width = MeasureWidth(Text, Kind, Size)
+
+			if Current.s and (Current.width + Width) > MaxWidth then
+				PushLine()
+				local TrimStart = Token.s
+				while TrimStart <= Token.e and Plain:sub(TrimStart, TrimStart):match("%s") do
+					TrimStart = TrimStart + 1
+				end
+				if TrimStart > Token.e then
+					continue
+				end
+				Token = { s = TrimStart, e = Token.e }
+				Text = Plain:sub(Token.s, Token.e)
+				Width = MeasureWidth(Text, Kind, Size)
+			end
+
+			if not Current.s then
+				Current.s = Token.s
+			end
+			Current.e = Token.e
+			table.insert(Current.tokens, {
+				s = Token.s,
+				e = Token.e,
+				x0 = Current.width,
+				x1 = Current.width + Width,
+			})
+			Current.width = Current.width + Width
+		end
+
+		PushLine()
+
+		if #Visual == 0 then
+			table.insert(Visual, { s = 1, e = 0, tokens = {} })
+		end
+
+		return Visual
+	end
+
+	--// ───────────────────────── Document model ───────────────────────── \\--
+
+	local function BuildDocument(Markdown)
+		local Blocks = ParseMarkdown(Markdown)
+		local Offset = 0
+		local PlainParts = {}
+
+		for _, Block in ipairs(Blocks) do
+			Block.srcLines = {}
+
+			if Block.kind == "code" then
+				for _, Line in ipairs(Block.lines) do
+					local Runs = ColorizeCode(Line, Block.lang)
+					local RunOffset = 0
+					for _, Run in ipairs(Runs) do
+						Run.start = RunOffset + 1
+						Run.stop = RunOffset + #Run.text
+						RunOffset = RunOffset + #Run.text
+					end
+					table.insert(Block.srcLines, { runs = Runs })
+				end
+				if #Block.srcLines == 0 then
+					table.insert(Block.srcLines, { runs = { { text = "", start = 1, stop = 0 } } })
+				end
+			elseif Block.kind == "heading" then
+				local Runs = ParseInline(Block.text)
+				for _, Run in ipairs(Runs) do
+					Run.bold = true
+					Run.color = Run.color or Palette.Heading
+				end
+				table.insert(Block.srcLines, { runs = Runs })
+			elseif Block.kind == "bullet" then
+				local Runs = { { text = "•  ", color = Palette.Muted } }
+				for _, Run in ipairs(ParseInline(Block.text)) do
+					table.insert(Runs, Run)
+				end
+				local Offset2 = 0
+				for _, Run in ipairs(Runs) do
+					Run.start = Offset2 + 1
+					Run.stop = Offset2 + #Run.text
+					Offset2 = Offset2 + #Run.text
+				end
+				table.insert(Block.srcLines, { runs = Runs })
+			elseif Block.kind == "quote" then
+				local Runs = { { text = "▏ ", color = Palette.Muted } }
+				for _, Run in ipairs(ParseInline(Block.text)) do
+					Run.italic = true
+					Run.color = Run.color or Palette.Muted
+					table.insert(Runs, Run)
+				end
+				local Offset2 = 0
+				for _, Run in ipairs(Runs) do
+					Run.start = Offset2 + 1
+					Run.stop = Offset2 + #Run.text
+					Offset2 = Offset2 + #Run.text
+				end
+				table.insert(Block.srcLines, { runs = Runs })
+			elseif Block.kind == "text" then
+				table.insert(Block.srcLines, { runs = ParseInline(Block.text) })
+			end
+
+			for _, Src in ipairs(Block.srcLines) do
+				local Plain = {}
+				for _, Run in ipairs(Src.runs) do
+					table.insert(Plain, Run.text)
+				end
+				Src.plain = table.concat(Plain)
+				Src.gStart = Offset + 1
+				Src.gEnd = Offset + #Src.plain
+				Offset = Offset + #Src.plain + 1
+				table.insert(PlainParts, Src.plain)
+			end
+		end
+
+		return {
+			blocks = Blocks,
+			plain = table.concat(PlainParts, "\n"),
+			length = Offset,
+		}
+	end
+
+	--// ───────────────────────── Block renderer ───────────────────────── \\--
+
+	local function RenderBlock(Parent, Block, Opts)
+		if Block.kind == "hr" then
+			New("Frame", {
+				BackgroundColor3 = Theme.Stroke,
+				BorderSizePixel = 0,
+				Size = UDim2.new(1, 0, 0, 1),
+				Parent = Parent,
+			})
+			return
+		end
+
+		if Block.kind == "space" then
+			New("Frame", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 4),
+				Parent = Parent,
+			})
+			return
+		end
+
+		local IsCode = Block.kind == "code"
+		local Size = Opts.size or 13
+		local Kind = Opts.font or "sans"
+		local LineHeight = Opts.lineHeight or math.floor(Size * 1.55)
+
+		if IsCode then
+			Kind = "mono"
+			Size = math.max(11, Size - 2)
+			LineHeight = math.floor(Size * 1.5)
+		end
+
+		local Wrapper = New("Frame", {
+			BackgroundColor3 = IsCode and Theme.CodeBg or Theme.Card,
+			BackgroundTransparency = IsCode and 0 or 1,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Parent = Parent,
+		})
+
+		if IsCode then
+			Round(Wrapper, 6)
+			Stroke(Wrapper, Theme.Stroke, 1)
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+				PaddingTop = UDim.new(0, 6),
+				PaddingBottom = UDim.new(0, 6),
+				Parent = Wrapper,
+			})
+			if Block.lang then
+				New("TextLabel", {
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, 0, 0, 12),
+					Text = Block.lang:upper(),
+					TextColor3 = Theme.Muted,
+					TextSize = 9,
+					Font = Enum.Font.GothamBold,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = Wrapper,
+				})
+			end
+		end
+
+		local Holder = New("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Parent = Wrapper,
+		})
+
+		local Overlay = New("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 1, 0),
+			ZIndex = 1,
+			ClipsDescendants = false,
+			Parent = Holder,
+		})
+
+		local LinesFrame = New("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			ZIndex = 2,
+			Parent = Holder,
+		}, {
+			New("UIListLayout", {
+				Padding = UDim.new(0, 0),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		local Hit = { overlay = Overlay, lines = {} }
+		local MaxWidth = math.max(60, Opts.maxWidth or 380)
+		local Order = 0
+
+		for _, Src in ipairs(Block.srcLines) do
+			local Visual = WrapPlain(Src.plain, Kind, Size, MaxWidth)
+
+			for _, Line in ipairs(Visual) do
+				Order = Order + 1
+
+				local Label = New("TextLabel", {
+					LayoutOrder = Order,
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, 0, 0, LineHeight),
+					Text = RenderRuns(Src.runs, Line.s, Line.e),
+					RichText = true,
+					TextColor3 = Theme.Text,
+					TextSize = Size,
+					Font = Kind == "mono" and Enum.Font.Code or Enum.Font.Gotham,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextYAlignment = Enum.TextYAlignment.Top,
+					TextWrapped = false,
+					TextTruncate = Enum.TextTruncate.None,
+					ZIndex = 2,
+					Parent = LinesFrame,
+				})
+
+				local Record = {
+					label = Label,
+					gStart = Src.gStart + (Line.s - 1),
+					gEnd = Src.gStart + math.max(Line.s - 1, (Line.e - 1)),
+					tokens = {},
+				}
+
+				for _, Token in ipairs(Line.tokens) do
+					table.insert(Record.tokens, {
+						s = Src.gStart + (Token.s - 1),
+						e = Src.gStart + (Token.e - 1),
+						x0 = Token.x0,
+						x1 = Token.x1,
+					})
+				end
+
+				table.insert(Hit.lines, Record)
+			end
+		end
+
+		Block.hit = Hit
+	end
+
+	--// ───────────────────────── Selection engine ───────────────────────── \\--
+
+	local function CharEdge(Record, GlobalIndex, IsEnd)
+		if #Record.tokens == 0 then
+			return 0
+		end
+		for _, Token in ipairs(Record.tokens) do
+			if GlobalIndex >= Token.s and GlobalIndex <= Token.e then
+				local Span = math.max(1, Token.e - Token.s + 1)
+				local Ratio = (GlobalIndex - Token.s + (IsEnd and 1 or 0)) / Span
+				Ratio = math.clamp(Ratio, 0, 1)
+				return Token.x0 + Ratio * (Token.x1 - Token.x0)
+			end
+		end
+		if GlobalIndex < Record.gStart then
+			return 0
+		end
+		local Last = Record.tokens[#Record.tokens]
+		return Last.x1
+	end
+
+	AI.CharEdge = CharEdge
+
+	local function PointToIndex(Bubble, X, Y)
+		local BestRecord, BestDistance
+		for _, Block in ipairs(Bubble.Blocks or {}) do
+			local Hit = Block.hit
+			if Hit then
+				for _, Record in ipairs(Hit.lines) do
+					local Pos = Record.label.AbsolutePosition
+					local Size2 = Record.label.AbsoluteSize
+					if Size2.Y > 0 then
+						local Center = Pos.Y + Size2.Y / 2
+						local Distance = math.abs(Y - Center)
+						if Y >= Pos.Y - Size2.Y / 2 and Y <= Pos.Y + Size2.Y * 1.5 then
+							if not BestDistance or Distance < BestDistance then
+								BestDistance = Distance
+								BestRecord = Record
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if not BestRecord then
+			return nil
+		end
+
+		local Pos = BestRecord.label.AbsolutePosition
+		local Size2 = BestRecord.label.AbsoluteSize
+		local Relative = X - Pos.X
+
+		if Relative <= 0 then
+			return BestRecord.gStart
+		end
+		if Relative >= Size2.X then
+			return BestRecord.gEnd
+		end
+
+		for _, Token in ipairs(BestRecord.tokens) do
+			if Relative >= Token.x0 and Relative <= Token.x1 then
+				local Span = math.max(1, Token.e - Token.s + 1)
+				local Ratio = math.clamp((Relative - Token.x0) / math.max(1, Token.x1 - Token.x0), 0, 1)
+				return Token.s + math.floor(Ratio * Span + 0.5) - 1
+			end
+		end
+
+		return BestRecord.gEnd
+	end
+
+	AI.PointToIndex = PointToIndex
+
+	local function ClearHighlights(Bubble)
+		for _, Block in ipairs(Bubble.Blocks or {}) do
+			if Block.hit then
+				for _, Child in ipairs(Block.hit.overlay:GetChildren()) do
+					Child:Destroy()
+				end
+			end
+		end
+	end
+
+	local function RefreshHighlights()
+		for _, Bubble in ipairs(AI.Bubbles) do
+			ClearHighlights(Bubble)
+		end
+
+		local Selection = AI.Selection
+		if not Selection or not Selection.Bubble then
+			return
+		end
+
+		local Bubble = Selection.Bubble
+		local From = math.min(Selection.A, Selection.B)
+		local To = math.max(Selection.A, Selection.B)
+
+		for _, Block in ipairs(Bubble.Blocks or {}) do
+			local Hit = Block.hit
+			if Hit then
+				for _, Record in ipairs(Hit.lines) do
+					local S = math.max(From, Record.gStart)
+					local E = math.min(To, Record.gEnd)
+					if S <= E then
+						local X0 = CharEdge(Record, S, false)
+						local X1 = CharEdge(Record, E, true)
+						if X1 > X0 then
+							local LabelPos = Record.label.AbsolutePosition
+							local OverlayPos = Hit.overlay.AbsolutePosition
+							New("Frame", {
+								BackgroundColor3 = Theme.Sel,
+								BackgroundTransparency = 0.45,
+								BorderSizePixel = 0,
+								Position = UDim2.fromOffset(
+									LabelPos.X - OverlayPos.X + X0,
+									LabelPos.Y - OverlayPos.Y
+								),
+								Size = UDim2.fromOffset(X1 - X0, Record.label.AbsoluteSize.Y),
+								ZIndex = 1,
+								Parent = Hit.overlay,
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+
+	AI.RefreshHighlights = RefreshHighlights
+
+	function AI.Select(Bubble, A, B)
+		AI.Selection = { Bubble = Bubble, A = A, B = B }
+		RefreshHighlights()
+	end
+
+	function AI.GetSelectionText()
+		local Selection = AI.Selection
+		if not Selection or not Selection.Bubble or not Selection.Bubble.Doc then
+			return ""
+		end
+		local From = math.min(Selection.A, Selection.B)
+		local To = math.max(Selection.A, Selection.B)
+		return Selection.Bubble.Doc.plain:sub(From, To)
+	end
+
+	function AI.ClearSelection()
+		AI.Selection = nil
+		for _, Bubble in ipairs(AI.Bubbles) do
+			ClearHighlights(Bubble)
+		end
+	end
+
+	--// ───────────────────────── Context menu ───────────────────────── \\--
+
+	local ContextMenuFrame
+
+	local function CloseContextMenu()
+		if ContextMenuFrame then
+			ContextMenuFrame:Destroy()
+			ContextMenuFrame = nil
+		end
+	end
+
+	AI.CloseContextMenu = CloseContextMenu
+
+	local function ShowContextMenu(X, Y, Items)
+		CloseContextMenu()
+		if not UI.Panel or not UI.Panel.Visible then
+			return
+		end
+
+		local Menu = New("Frame", {
+			BackgroundColor3 = Theme.Panel,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(178, #Items * 26 + 8),
+			ZIndex = 200,
+			Parent = UI.Panel,
+		})
+		Round(Menu, 6)
+		Stroke(Menu, Theme.Stroke, 1)
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 4),
+			PaddingRight = UDim.new(0, 4),
+			PaddingTop = UDim.new(0, 4),
+			PaddingBottom = UDim.new(0, 4),
+			Parent = Menu,
+		})
+		New("UIListLayout", {
+			Padding = UDim.new(0, 2),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = Menu,
+		})
+
+		for Index, Item in ipairs(Items) do
+			local Button = New("TextButton", {
+				LayoutOrder = Index,
+				BackgroundColor3 = Theme.Card,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 22),
+				Text = "   " .. Item.label,
+				TextColor3 = Theme.Text,
+				TextSize = 11,
+				Font = Enum.Font.Gotham,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				AutoButtonColor = false,
+				ZIndex = 201,
+				Parent = Menu,
+			})
+			Round(Button, 4)
+			Button.MouseEnter:Connect(function()
+				Button.BackgroundTransparency = 0
+				Button.BackgroundColor3 = Theme.CardHover
+			end)
+			Button.MouseLeave:Connect(function()
+				Button.BackgroundTransparency = 1
+			end)
+			Button.MouseButton1Click:Connect(function()
+				CloseContextMenu()
+				Item.callback()
+			end)
+		end
+
+		local PanelPos = UI.Panel.AbsolutePosition
+		local PanelSize = UI.Panel.AbsoluteSize
+		local LocalX = math.clamp(X - PanelPos.X, 0, math.max(0, PanelSize.X - 182))
+		local LocalY = math.clamp(Y - PanelPos.Y, 0, math.max(0, PanelSize.Y - Menu.AbsoluteSize.Y - 4))
+		Menu.Position = UDim2.fromOffset(LocalX, LocalY)
+
+		ContextMenuFrame = Menu
+	end
+
+	AI.ShowContextMenu = ShowContextMenu
+
+	--// ───────────────────────── Chat bubbles ───────────────────────── \\--
+
+	local RowIndex = 0
+
+	local function BubbleAtPosition(X, Y)
+		for Index = #AI.Bubbles, 1, -1 do
+			local Bubble = AI.Bubbles[Index]
+			local Frame = Bubble.Frame
+			if Frame and Frame.Visible then
+				local Pos = Frame.AbsolutePosition
+				local Size = Frame.AbsoluteSize
+				if X >= Pos.X and X <= Pos.X + Size.X and Y >= Pos.Y and Y <= Pos.Y + Size.Y then
+					return Bubble
+				end
+			end
+		end
+		return nil
+	end
+
+	AI.BubbleAtPosition = BubbleAtPosition
+
+	local function AddBubble(Role, Content, IsPlain)
+		if not UI.MessagesFrame then
+			return nil
+		end
+
+		RowIndex = RowIndex + 1
+
+		local IsUser = Role == "user"
+		local IsError = Role == "error"
+
+		local BubbleFrame = New("Frame", {
+			LayoutOrder = RowIndex,
+			BackgroundColor3 = IsUser and Theme.User or Theme.Card,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			ZIndex = 32,
+			Parent = UI.MessagesFrame,
+		})
+		Round(BubbleFrame, 7)
+		Stroke(BubbleFrame, IsError and Theme.Err or Theme.Stroke, 1)
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 9),
+			PaddingRight = UDim.new(0, 9),
+			PaddingTop = UDim.new(0, 6),
+			PaddingBottom = UDim.new(0, 7),
+			Parent = BubbleFrame,
+		})
+		New("UIListLayout", {
+			Padding = UDim.new(0, 3),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = BubbleFrame,
+		})
+
+		local HeadRow = New("Frame", {
+			LayoutOrder = 1,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 14),
+			ZIndex = 33,
+			Parent = BubbleFrame,
+		})
+
+		New("TextLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -46, 1, 0),
+			Text = IsUser and "Kamu" or (IsError and "Error" or "Cobalt AI"),
+			TextColor3 = IsError and Theme.Err or Theme.Muted,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 34,
+			Parent = HeadRow,
+		})
+
+		local Bubble = {
+			Frame = BubbleFrame,
+			Role = Role,
+			Blocks = {},
+			Text = "",
+			RenderVersion = 0,
+			Doc = nil,
+		}
+
+		local CopyButton = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundTransparency = 1,
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(40, 14),
+			Text = "copy",
+			TextColor3 = Theme.Muted,
+			TextSize = 9,
+			Font = Enum.Font.Gotham,
+			AutoButtonColor = false,
+			ZIndex = 34,
+			Parent = HeadRow,
+		})
+		CopyButton.MouseEnter:Connect(function()
+			CopyButton.TextColor3 = Theme.Accent
+		end)
+		CopyButton.MouseLeave:Connect(function()
+			CopyButton.TextColor3 = Theme.Muted
+		end)
+		CopyButton.MouseButton1Click:Connect(function()
+			CopyToClipboard(Bubble.Doc and Bubble.Doc.plain or Bubble.Text)
+			AI.SetStatus("pesan disalin", Theme.Ok)
+		end)
+
+		local Body = New("Frame", {
+			LayoutOrder = 2,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			ZIndex = 33,
+			Parent = BubbleFrame,
+		}, {
+			New("UIListLayout", {
+				Padding = UDim.new(0, 4),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		Bubble.Body = Body
+
+		function Bubble.SetContent(Text, Error)
+			Bubble.Text = tostring(Text or "")
+			Bubble.RenderVersion = Bubble.RenderVersion + 1
+			local Version = Bubble.RenderVersion
+
+			task.spawn(function()
+				if Version ~= Bubble.RenderVersion then
+					return
+				end
+
+				for _, Child in ipairs(Body:GetChildren()) do
+					if Child:IsA("Frame") or Child:IsA("TextLabel") then
+						Child:Destroy()
+					end
+				end
+
+				local Markdown = Bubble.Text
+				if IsPlain or Role == "user" then
+					Markdown = (Markdown:gsub("[\\`%*_~#%[%]]", function(Char)
+						return "\\" .. Char
+					end))
+				end
+
+				local Doc = BuildDocument(Markdown)
+				Bubble.Doc = Doc
+
+				local PanelWidth = (UI.Panel and UI.Panel.AbsoluteSize.X) or 520
+				local MaxWidth = math.max(120, PanelWidth - 62)
+
+				Bubble.Blocks = {}
+
+				for _, Block in ipairs(Doc.blocks) do
+					if Version ~= Bubble.RenderVersion then
+						return
+					end
+					RenderBlock(Body, Block, {
+						size = 13,
+						maxWidth = MaxWidth,
+					})
+					if Block.hit then
+						table.insert(Bubble.Blocks, Block)
+					end
+				end
+
+				if Version ~= Bubble.RenderVersion then
+					return
+				end
+
+				if IsError or Error then
+					for _, Block in ipairs(Bubble.Blocks) do
+						if Block.hit then
+							for _, Record in ipairs(Block.hit.lines) do
+								Record.label.TextColor3 = Theme.Err
+							end
+						end
+					end
+				end
+
+				if UI.MessagesFrame then
+					local Canvas = UI.MessagesFrame.AbsoluteCanvasSize
+					UI.MessagesFrame.CanvasPosition = Vector2.new(0, math.max(0, Canvas.Y))
+				end
+			end)
+		end
+
+		table.insert(AI.Bubbles, Bubble)
+		Bubble.SetContent(Content or "")
+
+		return Bubble
+	end
+
+	AI.AddBubble = AddBubble
+
+	--// ───────────────────────── Mouse selection ───────────────────────── \\--
+
+	local Dragging = false
+
+	-- InputObject.Position and GetMouseLocation can disagree across executors/insets;
+	-- prefer the position carried by the input event and fall back to the mouse API.
+	local function InputPosition(Input, UIS)
+		local Ok, Pos = pcall(function()
+			return Input.Position
+		end)
+		if Ok and typeof(Pos) == "Vector3" then
+			return Vector2.new(Pos.X, Pos.Y)
+		end
+		if Ok and typeof(Pos) == "Vector2" then
+			return Pos
+		end
+		local Ok2, Mouse = pcall(function()
+			return UIS:GetMouseLocation()
+		end)
+		if Ok2 and type(Mouse) == "table" then
+			return Mouse
+		end
+		return nil
+	end
+
+	local function SetupInput()
+		local Shared = Services()
+		local UIS = Shared and Shared.UserInputService
+		if not UIS then
+			return
+		end
+
+		UIS.InputBegan:Connect(function(Input)
+			if not UI.Panel or not UI.Panel.Visible then
+				return
+			end
+
+			if Input.UserInputType == Enum.UserInputType.MouseButton1 then
+				local Pos = InputPosition(Input, UIS)
+				if not Pos then
+					return
+				end
+				local Bubble = BubbleAtPosition(Pos.X, Pos.Y)
+				if not Bubble then
+					AI.ClearSelection()
+					CloseContextMenu()
+					return
+				end
+
+				local Index = PointToIndex(Bubble, Pos.X, Pos.Y)
+				if Index then
+					Dragging = true
+					AI.Selection = { Bubble = Bubble, A = Index, B = Index }
+					RefreshHighlights()
+				end
+			elseif Input.UserInputType == Enum.UserInputType.MouseButton2 then
+				local Pos = InputPosition(Input, UIS)
+				if not Pos then
+					return
+				end
+				local Bubble = BubbleAtPosition(Pos.X, Pos.Y)
+				if not Bubble then
+					CloseContextMenu()
+					return
+				end
+
+				local Selected = AI.GetSelectionText()
+				local Items = {}
+
+				if #Selected > 0 then
+					table.insert(Items, {
+						label = "Copy seleksi (" .. #Selected .. " char)",
+						callback = function()
+							CopyToClipboard(Selected)
+							AI.SetStatus("seleksi disalin", Theme.Ok)
+						end,
+					})
+				end
+
+				table.insert(Items, {
+					label = "Copy seluruh pesan",
+					callback = function()
+						CopyToClipboard(Bubble.Doc and Bubble.Doc.plain or Bubble.Text)
+						AI.SetStatus("pesan disalin", Theme.Ok)
+					end,
+				})
+
+				table.insert(Items, {
+					label = "Copy semua chat",
+					callback = function()
+						local Parts = {}
+						for _, Item in ipairs(AI.Bubbles) do
+							local Plain = Item.Doc and Item.Doc.plain or Item.Text
+							if #Plain > 0 then
+								table.insert(Parts, (Item.Role == "user" and "Kamu: " or "AI: ") .. Plain)
+							end
+						end
+						CopyToClipboard(table.concat(Parts, "\n\n"))
+						AI.SetStatus("semua chat disalin", Theme.Ok)
+					end,
+				})
+
+				if Bubble.Doc then
+					table.insert(Items, {
+						label = "Copy sebagai code block",
+						callback = function()
+							local Body = Bubble.Doc.plain
+							CopyToClipboard("```\n" .. Body .. "\n```")
+							AI.SetStatus("code block disalin", Theme.Ok)
+						end,
+					})
+				end
+
+				ShowContextMenu(Pos.X, Pos.Y, Items)
+			elseif Input.KeyCode == Enum.KeyCode.C and UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+				local Selected = AI.GetSelectionText()
+				if #Selected > 0 then
+					CopyToClipboard(Selected)
+					AI.SetStatus("seleksi disalin", Theme.Ok)
+				end
+			elseif Input.KeyCode == Enum.KeyCode.Escape then
+				CloseContextMenu()
+			end
+		end)
+
+		UIS.InputChanged:Connect(function(Input)
+			if not Dragging then
+				return
+			end
+			if Input.UserInputType ~= Enum.UserInputType.MouseMovement then
+				return
+			end
+			local Selection = AI.Selection
+			if not Selection or not Selection.Bubble then
+				return
+			end
+			local Pos = InputPosition(Input, UIS)
+			if not Pos then
+				return
+			end
+			local Index = PointToIndex(Selection.Bubble, Pos.X, Pos.Y)
+			if Index and Index ~= Selection.B then
+				Selection.B = Index
+				RefreshHighlights()
+			end
+		end)
+
+		UIS.InputEnded:Connect(function(Input)
+			if Input.UserInputType == Enum.UserInputType.MouseButton1 then
+				Dragging = false
+			end
+		end)
+	end
+
+	--// ───────────────────────── System prompt ───────────────────────── \\--
 
 	local function SystemPrompt(Snapshot)
 		local Parts = {
@@ -26347,15 +27721,21 @@ do
 			"Kamu menerima snapshot data remote yang ditangkap Cobalt: nama remote, ClassName, path, jumlah call,",
 			"argumen call, script pemanggil (origin) dan nomor barisnya.",
 			"",
-			"Aturan menjawab:",
-			"1. Jawab dalam Bahasa Indonesia yang santai tapi teknis, ringkas, pakai poin-poin.",
+			"Format jawaban (WAJIB, dirender sebagai RichText):",
+			"- Pakai **bold** untuk nama remote/path penting, *italic* untuk penekanan.",
+			"- Pakai `inline code` untuk nama remote, method, ClassName, dan argumen.",
+			"- Pakai blok ```lua untuk kode dan ```diff untuk perbandingan.",
+			"- Boleh pakai <color=#6ea8fe>teks biru</color>, <color=#3fb950>hijau</color>, <color=#ff7b72>merah</color>.",
+			"- Pakai heading (##) untuk memisah bagian, dan bullet '-' untuk daftar.",
+			"",
+			"Aturan isi:",
+			"1. Jawab dalam Bahasa Indonesia santai tapi teknis, ringkas, pakai poin.",
 			"2. Selalu sebut bukti: nama remote persis, arah (OUT/IN), path, dan argumennya.",
 			"3. Kalau data yang ditanya tidak ada di snapshot, bilang tidak ada — jangan mengarang.",
-			"4. Kalau user bertanya 'di mana datanya nembak', cari remote yang argumennya mengandung hal terkait",
-			"   (misal posisi, target, damage, hit, weapon, gun, shoot, fire, mouse, Vector3, CFrame) dan jelaskan",
+			"4. Untuk 'di mana datanya nembak', cari remote yang argumennya mengandung hal terkait",
+			"   (posisi, target, damage, hit, weapon, gun, shoot, fire, mouse, Vector3, CFrame) dan jelaskan",
 			"   remote mana yang paling mungkin, urut dari yang paling sering dipanggil.",
-			"5. Kalau perlu kode, tulis dalam blok ```lua dan pakai path remote yang benar-benar ada di snapshot.",
-			"6. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data yang sudah tertangkap.",
+			"5. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data tertangkap.",
 		}
 
 		if Snapshot and #Snapshot > 0 then
@@ -26371,9 +27751,7 @@ do
 		return table.concat(Parts, "\n")
 	end
 
-	--// ───────────────────────────── UI ───────────────────────────── \\--
-
-	local UI = {}
+	--// ───────────────────────── UI ───────────────────────── \\--
 
 	local function CreateUI()
 		local Shared = Services()
@@ -26382,11 +27760,13 @@ do
 			return false, "Cobalt ScreenGui belum siap."
 		end
 
-		local MainFrame
-		for _, Child in ipairs(ScreenGui:GetChildren()) do
-			if Child:IsA("Frame") then
-				MainFrame = Child
-				break
+		local MainFrame = ScreenGui:FindFirstChild("MainFrame")
+		if not MainFrame then
+			for _, Child in ipairs(ScreenGui:GetChildren()) do
+				if Child:IsA("Frame") then
+					MainFrame = Child
+					break
+				end
 			end
 		end
 		if not MainFrame then
@@ -26395,13 +27775,12 @@ do
 
 		UI.MainFrame = MainFrame
 
-		--// Tombol AI di topbar \\--
 		local AiButton = New("TextButton", {
 			Name = "CobaltAIButton",
 			AnchorPoint = Vector2.new(0, 0),
 			BackgroundColor3 = Theme.Card,
-			Position = UDim2.new(0, 78, 0, 4),
-			Size = UDim2.fromOffset(38, 28),
+			Position = UDim2.new(0, 76, 0, 4),
+			Size = UDim2.fromOffset(40, 28),
 			Text = "AI",
 			TextColor3 = Theme.Accent,
 			TextSize = 13,
@@ -26414,7 +27793,6 @@ do
 		Stroke(AiButton, Theme.Stroke, 1)
 		Hover(AiButton, Theme.Card, Theme.CardHover)
 
-		--// Panel \\--
 		local Panel = New("Frame", {
 			Name = "CobaltAIPanel",
 			BackgroundColor3 = Theme.Bg,
@@ -26428,7 +27806,6 @@ do
 		})
 		UI.Panel = Panel
 
-		-- Header
 		local Header = New("Frame", {
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
@@ -26513,7 +27890,6 @@ do
 			AI.Close()
 		end)
 
-		-- Chat area
 		local ChatArea = New("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 0, 0, 34),
@@ -26547,7 +27923,6 @@ do
 			}),
 		})
 
-		-- Quick chips
 		local Chips = New("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 8, 1, -32),
@@ -26590,12 +27965,11 @@ do
 			return Button
 		end
 
-		Chip("Ringkas semua remote", 1, "Ringkas semua remote yang tertangkap, kelompokkan berdasarkan fungsi (movement, combat, inventory, UI).")
+		Chip("Ringkas remote", 1, "Ringkas semua remote yang tertangkap, kelompokkan berdasarkan fungsi (movement, combat, inventory, UI).")
 		Chip("Di mana data nembak?", 2, "Tolong check data nembaknya di mana? Cari remote yang dipakai saat menembak dan jelaskan argumennya.")
 		Chip("Remote mencurigakan", 3, "Remote mana yang paling mencurigakan / berpotensi exploit? Jelaskan alasannya.")
-		Chip("Alur remote terbaru", 4, "Jelaskan alur remote pada aktivitas terakhir secara berurutan.")
+		Chip("Alur terbaru", 4, "Jelaskan alur remote pada aktivitas terakhir secara berurutan.")
 
-		-- Input bar
 		local InputBar = New("Frame", {
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
@@ -26652,7 +28026,7 @@ do
 			end
 		end)
 
-		-- Settings pane
+		--// Settings
 		local SettingsPane = New("Frame", {
 			BackgroundColor3 = Theme.Bg,
 			Position = UDim2.new(0, 0, 0, 34),
@@ -26839,13 +28213,18 @@ do
 		})
 		Round(UI.ModelList, 6)
 
-		-- Toggles
 		local ToggleRow = New("Frame", {
 			BackgroundTransparency = 1,
 			LayoutOrder = 9,
 			Size = UDim2.new(1, 0, 0, 26),
 			ZIndex = 41,
 			Parent = SettingsPane,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
 		})
 
 		local function Toggle(Text, Getter, Setter, Order)
@@ -26881,13 +28260,6 @@ do
 			return Button
 		end
 
-		local ToggleLayout = New("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			Padding = UDim.new(0, 6),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			Parent = ToggleRow,
-		})
-
 		Toggle("Sertakan konteks", function()
 			return AI.Config.IncludeContext
 		end, function(Value)
@@ -26900,7 +28272,6 @@ do
 			AI.Config.IncludeArgs = Value
 		end, 2)
 
-		-- Actions
 		local ActionRow = New("Frame", {
 			BackgroundTransparency = 1,
 			LayoutOrder = 10,
@@ -26958,7 +28329,7 @@ do
 			AI.FetchModels()
 		end)
 
-		-- Preview overlay
+		--// Context preview
 		UI.Preview = New("Frame", {
 			BackgroundColor3 = Theme.Bg,
 			Position = UDim2.new(0, 0, 0, 34),
@@ -27043,10 +28414,12 @@ do
 			end
 		end)
 
+		SetupInput()
+
 		return true
 	end
 
-	--// ───────────────────────────── Chat rendering ───────────────────────────── \\--
+	--// ───────────────────────── Public UI API ───────────────────────── \\--
 
 	function AI.SetStatus(Text, Color)
 		if UI.StatusLabel then
@@ -27055,86 +28428,10 @@ do
 		end
 	end
 
-	local RowIndex = 0
-
-	local function AddBubble(Role, Content)
-		if not UI.MessagesFrame then
-			return nil
-		end
-
-		RowIndex = RowIndex + 1
-
-		local IsUser = Role == "user"
-		local IsError = Role == "error"
-
-		local Bubble = New("Frame", {
-			LayoutOrder = RowIndex,
-			BackgroundColor3 = IsUser and Theme.User or Theme.Card,
-			Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			ZIndex = 32,
-			Parent = UI.MessagesFrame,
-		})
-		Round(Bubble, 7)
-		Stroke(Bubble, IsError and Theme.Err or Theme.Stroke, 1)
-
-		New("UIPadding", {
-			PaddingLeft = UDim.new(0, 9),
-			PaddingRight = UDim.new(0, 9),
-			PaddingTop = UDim.new(0, 7),
-			PaddingBottom = UDim.new(0, 8),
-			Parent = Bubble,
-		})
-
-		New("UIListLayout", {
-			Padding = UDim.new(0, 3),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			Parent = Bubble,
-		})
-
-		New("TextLabel", {
-			LayoutOrder = 1,
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 13),
-			Text = IsUser and "Kamu" or (IsError and "Error" or "Cobalt AI"),
-			TextColor3 = IsError and Theme.Err or Theme.Muted,
-			TextSize = 10,
-			Font = Enum.Font.GothamBold,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 33,
-			Parent = Bubble,
-		})
-
-		local Body = New("TextLabel", {
-			LayoutOrder = 2,
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			Text = Content or "",
-			TextColor3 = IsError and Theme.Err or Theme.Text,
-			TextSize = 12,
-			Font = Enum.Font.Gotham,
-			TextWrapped = true,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextYAlignment = Enum.TextYAlignment.Top,
-			ZIndex = 33,
-			Parent = Bubble,
-		})
-
-		task.defer(function()
-			if UI.MessagesFrame then
-				local Canvas = UI.MessagesFrame.AbsoluteCanvasSize
-				UI.MessagesFrame.CanvasPosition = Vector2.new(0, math.max(0, Canvas.Y))
-			end
-		end)
-
-		return Body
-	end
-
-	AI.AddBubble = AddBubble
-
 	function AI.ClearChat()
 		AI.Messages = {}
+		AI.Bubbles = {}
+		AI.Selection = nil
 		RowIndex = 0
 		if UI.MessagesFrame then
 			for _, Child in ipairs(UI.MessagesFrame:GetChildren()) do
@@ -27180,13 +28477,20 @@ do
 		UI.SettingsPane.Visible = false
 		UI.Preview.Visible = false
 
-		if #AI.Messages == 0 then
+		if #AI.Messages == 0 and #AI.Bubbles == 0 then
 			AddBubble(
 				"assistant",
-				"Halo! Aku Cobalt AI. Aku bisa baca semua remote yang tertangkap Cobalt "
-					.. "(nama, path, jumlah call, argumen, script pemanggil).\n\n"
-					.. "Coba tanya: \"tolong check data nembaknya di mana?\" atau klik chip di bawah.\n"
-					.. "Atur API key lewat tombol Setelan."
+				table.concat({
+					"## Halo, aku Cobalt AI",
+					"",
+					"Aku bisa baca **semua remote** yang tertangkap Cobalt: nama, path, jumlah call, argumen, dan script pemanggilnya.",
+					"",
+					"- Tanya bebas, misal: *\"tolong check data nembaknya di mana?\"*",
+					"- **Drag mouse** di teks untuk memilih, lalu **klik kanan** → `Copy seleksi`.",
+					"- `Ctrl+C` juga bisa setelah menyeleksi.",
+					"",
+					"Atur API key lewat tombol **Setelan** di kanan atas.",
+				}, "\n")
 			)
 		end
 
@@ -27196,12 +28500,13 @@ do
 	end
 
 	function AI.Close()
+		CloseContextMenu()
 		if UI.Panel then
 			UI.Panel.Visible = false
 		end
 	end
 
-	--// ───────────────────────────── API calls ───────────────────────────── \\--
+	--// ───────────────────────── API calls ───────────────────────── \\--
 
 	function AI.FetchModels()
 		if AI.Busy then
@@ -27223,7 +28528,7 @@ do
 			if Code ~= 200 then
 				AI.Busy = false
 				AI.SetStatus(("HTTP %d saat memuat model"):format(Code), Theme.Err)
-				AddBubble("error", ("Gagal memuat model (HTTP %d).\n%s"):format(Code, tostring(Body):sub(1, 400)))
+				AddBubble("error", ("Gagal memuat model (HTTP %d).\n\n```\n%s\n```"):format(Code, tostring(Body):sub(1, 400)))
 				return
 			end
 
@@ -27321,7 +28626,7 @@ do
 		end
 
 		if AI.Config.ApiKey == "" then
-			AddBubble("error", "API key belum diisi. Buka Setelan → isi API key → Simpan.")
+			AddBubble("error", "**API key belum diisi.** Buka `Setelan` → isi API key → `Simpan`.")
 			AI.ToggleSettings(true)
 			return
 		end
@@ -27335,12 +28640,12 @@ do
 		end
 
 		table.insert(AI.Messages, { role = "user", content = Text })
-		AddBubble("user", Text)
+		AddBubble("user", Text, true)
 
 		AI.Busy = true
 		AI.SetStatus("AI sedang berpikir…", Theme.Muted)
 
-		local Placeholder = AddBubble("assistant", "…")
+		local Placeholder = AddBubble("assistant", "*…*")
 
 		task.spawn(function()
 			local Snapshot = ""
@@ -27367,7 +28672,7 @@ do
 			if not Encoded then
 				AI.Busy = false
 				if Placeholder then
-					Placeholder.Text = "Gagal encode JSON (HttpService tidak tersedia)."
+					Placeholder.SetContent("Gagal encode JSON (HttpService tidak tersedia).", true)
 				end
 				AI.SetStatus("encode gagal", Theme.Err)
 				return
@@ -27376,50 +28681,42 @@ do
 			local Base = NormalizeBase(AI.Config.BaseUrl)
 			local Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
 
-			if Placeholder then
-				if not Ok then
-					Placeholder.Text = "Request gagal: " .. tostring(Body)
-					Placeholder.TextColor3 = Theme.Err
-					AI.SetStatus("request gagal", Theme.Err)
-				elseif Code ~= 200 then
-					local Decoded = JsonDecode(Body)
-					local Message = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Body
-					Placeholder.Text = ("HTTP %d\n%s"):format(Code, tostring(Message):sub(1, 600))
-					Placeholder.TextColor3 = Theme.Err
-					AI.SetStatus(("HTTP %d"):format(Code), Theme.Err)
-				else
-					local Decoded = JsonDecode(Body)
-					local Content = Decoded
-						and Decoded.choices
-						and Decoded.choices[1]
-						and Decoded.choices[1].message
-						and Decoded.choices[1].message.content
+			if not Placeholder then
+				AI.Busy = false
+				return
+			end
 
-					if type(Content) == "string" and #Content > 0 then
-						Placeholder.Text = Content
-						Placeholder.TextColor3 = Theme.Text
-						table.insert(AI.Messages, { role = "assistant", content = Content })
-						AI.SetStatus(("balasan diterima (%d karakter)"):format(#Content), Theme.Ok)
-					else
-						Placeholder.Text = "Respons tidak berisi pesan.\n" .. tostring(Body):sub(1, 400)
-						Placeholder.TextColor3 = Theme.Err
-						AI.SetStatus("respons kosong", Theme.Err)
-					end
+			if not Ok then
+				Placeholder.SetContent("Request gagal: " .. tostring(Body), true)
+				AI.SetStatus("request gagal", Theme.Err)
+			elseif Code ~= 200 then
+				local Decoded = JsonDecode(Body)
+				local Message = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Body
+				Placeholder.SetContent(("**HTTP %d**\n\n```\n%s\n```"):format(Code, tostring(Message):sub(1, 600)), true)
+				AI.SetStatus(("HTTP %d"):format(Code), Theme.Err)
+			else
+				local Decoded = JsonDecode(Body)
+				local Content = Decoded
+					and Decoded.choices
+					and Decoded.choices[1]
+					and Decoded.choices[1].message
+					and Decoded.choices[1].message.content
+
+				if type(Content) == "string" and #Content > 0 then
+					Placeholder.SetContent(Content, false)
+					table.insert(AI.Messages, { role = "assistant", content = Content })
+					AI.SetStatus(("balasan diterima (%d karakter)"):format(#Content), Theme.Ok)
+				else
+					Placeholder.SetContent("Respons tidak berisi pesan.\n\n```\n" .. tostring(Body):sub(1, 400) .. "\n```", true)
+					AI.SetStatus("respons kosong", Theme.Err)
 				end
 			end
 
 			AI.Busy = false
-
-			if UI.MessagesFrame then
-				task.defer(function()
-					local Canvas = UI.MessagesFrame.AbsoluteCanvasSize
-					UI.MessagesFrame.CanvasPosition = Vector2.new(0, math.max(0, Canvas.Y))
-				end)
-			end
 		end)
 	end
 
-	--// ───────────────────────────── Boot ───────────────────────────── \\--
+	--// ───────────────────────── Boot ───────────────────────── \\--
 
 	LoadConfig()
 
