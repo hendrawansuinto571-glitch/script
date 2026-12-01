@@ -25845,16 +25845,17 @@ for _, ScriptRef in next, ScriptsToRun do
 end
 
 -- ══════════════════════════════════════════════════════════════════════════════
---  COBALT AI ASSISTANT  v3.1.1  (Dex dibaca dari workspace)
+--  COBALT AI ASSISTANT  v3.2  (UI di ScreenGui sendiri + Dex auto-cari)
 --  Chat AI yang membaca seluruh data Cobalt (remote, call, argumen, caller),
 --  isi map/workspace, dan (opsional) Dex. Bisa menulis script Roblox.
---  v3.1.1: file tetap ~1 MB (Dex tidak di-embed) supaya executor mau compile.
+--  v3.2: tombol/panel pindah ke ScreenGui terpisah (dulu ketutup handle resize
+--        Cobalt), Dex dicari otomatis termasuk file dengan nama lain.
 --        riwayat chat tanpa batas, thinking dicek beneran ke API (probe),
 --        Dex ikut satu file (bisa auto-load), spacing chat lebih lega.
 -- ══════════════════════════════════════════════════════════════════════════════
 do
 	local AI = {
-		Version = "3.1.1",
+		Version = "3.2",
 		Busy = false,
 		Messages = {},
 		Models = {},
@@ -28174,12 +28175,50 @@ do
 	local DexPaths = {
 		"Dex.lua", "dex.lua", "DexRE.lua", "Dex (1).lua", "out.lua",
 		"CobaltAI/Dex.lua", "CobaltAI/dex.lua", "CobaltAI/out.lua",
+		"workspace/Dex.lua", "scripts/Dex.lua", "autoexec/Dex.lua",
 	}
+
+	-- File .lua/.luau lain di workspace (untuk auto-cari kalau namanya beda)
+	local function DexScanList()
+		local Out = {}
+		if not listfiles then
+			return Out
+		end
+		local Ok, All = pcall(listfiles)
+		if not Ok or type(All) ~= "table" then
+			return Out
+		end
+		for _, Entry in ipairs(All) do
+			if type(Entry) == "string" and Entry:lower():match("%.luau?$") then
+				table.insert(Out, Entry)
+			end
+			if #Out >= 120 then
+				break
+			end
+		end
+		return Out
+	end
+
+	local function LooksLikeDex(Text)
+		if type(Text) ~= "string" or #Text < 2000 then
+			return false
+		end
+		local Head = Text:sub(1, 4000):lower()
+		local IsDex = Head:find("dex", 1, true) ~= nil
+		local IsExplorer = Head:find("explorer", 1, true) ~= nil
+			or Head:find("recontinued", 1, true) ~= nil
+			or Head:find("instance", 1, true) ~= nil
+		return IsDex and IsExplorer
+	end
 
 	local function ReadDexSource()
 		if not (isfile and readfile) then
 			return nil, "executor tidak punya readfile/isfile"
 		end
+
+		local Tried = {}
+
+		-- 1) nama yang sudah dikenal: langsung pakai
 		for _, Path in ipairs(DexPaths) do
 			local OkExists, Exists = pcall(isfile, Path)
 			if OkExists and Exists then
@@ -28188,7 +28227,20 @@ do
 					return Content, Path
 				end
 			end
+			table.insert(Tried, Path)
 		end
+
+		-- 2) nama lain: cocokkan isi file
+		for _, Path in ipairs(DexScanList()) do
+			if not Tried[Path] then
+				local OkRead, Content = pcall(readfile, Path)
+				if OkRead and LooksLikeDex(Content) then
+					return Content, Path
+				end
+			end
+		end
+
+		-- 3) URL (opsional)
 		local Url = tostring(AI.Config.DexUrl or "")
 		if Url ~= "" then
 			local OkFetch, Body = pcall(function()
@@ -28198,7 +28250,8 @@ do
 				return Body, Url
 			end
 		end
-		return nil, "Dex tidak ditemukan (cari: " .. table.concat(DexPaths, ", ") .. ")"
+
+		return nil, "tidak ada file Dex di workspace (dicoba: " .. table.concat(Tried, ", ") .. ")"
 	end
 
 	function AI.LoadDex()
@@ -28329,36 +28382,64 @@ do
 		UI.MainFrame = MainFrame
 		UI.ScreenGui = ScreenGui
 
+		-- Panel + tombol ditaruh di ScreenGui sendiri, bukan di MainFrame.
+		-- Cobalt menaruh 6 frame handle resize (ZIndex 9.000.000) di dalam
+		-- MainFrame; frame itu menelan klik, jadi tombol apa pun di MainFrame
+		-- bisa kelihatan tapi tidak bisa diklik.
+		local Hud = New("ScreenGui", {
+			Name = "CobaltAIHud",
+			ResetOnSpawn = false,
+			IgnoreGuiInset = true,
+			DisplayOrder = 999,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		})
+
+		local HudParent = ScreenGui.Parent
+		if not HudParent then
+			local OkCG, CG = pcall(function()
+				return game:GetService("CoreGui")
+			end)
+			HudParent = OkCG and CG or nil
+		end
+		if not HudParent then
+			return false, "tidak ada parent untuk ScreenGui AI."
+		end
+		Hud.Parent = HudParent
+		UI.Hud = Hud
+
 		local AiButton = New("TextButton", {
 			Name = "CobaltAIButton",
 			AnchorPoint = Vector2.new(0, 0),
 			BackgroundColor3 = Theme.Card,
-			Position = UDim2.new(0, 76, 0, 4),
-			Size = UDim2.fromOffset(40, 28),
+			Position = UDim2.fromOffset(76, 4),
+			Size = UDim2.fromOffset(44, 26),
 			Text = "AI",
 			TextColor3 = Theme.Accent,
 			TextSize = 13,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
-			ZIndex = 4,
-			Parent = MainFrame,
+			ZIndex = 2,
+			Parent = Hud,
 		})
 		Round(AiButton, 5)
 		Stroke(AiButton, Theme.Stroke, 1)
 		Hover(AiButton, Theme.Card, Theme.CardHover)
+		UI.AiButton = AiButton
 
 		local Panel = New("Frame", {
 			Name = "CobaltAIPanel",
 			BackgroundColor3 = Theme.Bg,
 			BorderSizePixel = 0,
-			Position = UDim2.new(0, 0, 0, 36),
-			Size = UDim2.new(1, 0, 1, -36),
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.fromOffset(640, 384),
 			Visible = false,
 			ZIndex = 30,
 			ClipsDescendants = true,
-			Parent = MainFrame,
+			Parent = Hud,
 		})
 		UI.Panel = Panel
+		Round(Panel, 6)
+		Stroke(Panel, Theme.Stroke, 1)
 
 		-- Zoom via UIScale so text never gets clipped by fixed pixel rows
 		UI.Scale = New("UIScale", {
@@ -28366,13 +28447,21 @@ do
 			Parent = Panel,
 		})
 
-		--// Ukuran panel: drag grip di pojok kanan-bawah, ukuran disimpan
+		--// Posisi panel mengikuti jendela Cobalt, ukuran bisa di-drag
 		local MinW, MinH = 360, 240
 
+		local function WindowRect()
+			local Pos = MainFrame.AbsolutePosition
+			local Size = MainFrame.AbsoluteSize
+			if Size.X < 10 or Size.Y < 10 then
+				Size = Vector2.new(640, 420)
+			end
+			return Pos, Size
+		end
+
 		local function MaxPanelSize()
-			local Host = Panel.Parent
-			local Base = (Host and Host.AbsoluteSize) or Vector2.new(640, 420)
-			return math.max(MinW, Base.X - 6), math.max(MinH, Base.Y - 44)
+			local _, Size = WindowRect()
+			return math.max(MinW, Size.X), math.max(MinH, Size.Y - 36)
 		end
 
 		local function ApplyPanelSize(W, H, Remember)
@@ -28386,18 +28475,39 @@ do
 		end
 		AI.ApplyPanelSize = ApplyPanelSize
 
-		if (AI.Config.PanelW or 0) > 0 and (AI.Config.PanelH or 0) > 0 and not AI.Config.Fullscreen then
-			ApplyPanelSize(AI.Config.PanelW, AI.Config.PanelH, false)
-		end
+		local function SyncBounds()
+			local Pos, Size = WindowRect()
+			AiButton.Position = UDim2.fromOffset(math.floor(Pos.X) + 76, math.floor(Pos.Y) + 4)
 
-		-- Kalau jendela Cobalt diubah ukurannya, panel ikut dijepit biar tidak keluar layar
+			-- Ikut sembunyi kalau jendela Cobalt di-minimize
+			AiButton.Visible = MainFrame.Visible ~= false
+			if not AiButton.Visible then
+				Panel.Visible = false
+			end
+
+			if AI.Config.Fullscreen then
+				local View = (Hud.AbsoluteSize.X > 10) and Hud.AbsoluteSize or Size
+				Panel.Position = UDim2.fromOffset(0, 0)
+				Panel.Size = UDim2.fromOffset(View.X, View.Y)
+				return
+			end
+
+			Panel.Position = UDim2.fromOffset(math.floor(Pos.X), math.floor(Pos.Y) + 36)
+
+			local CustomW = AI.Config.PanelW or 0
+			local CustomH = AI.Config.PanelH or 0
+			if CustomW > 0 and CustomH > 0 then
+				ApplyPanelSize(CustomW, CustomH, false)
+			else
+				Panel.Size = UDim2.fromOffset(math.max(MinW, Size.X), math.max(MinH, Size.Y - 36))
+			end
+		end
+		AI.SyncBounds = SyncBounds
+		SyncBounds()
+
 		pcall(function()
-			MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-				if AI.Config.Fullscreen or (AI.Config.PanelW or 0) <= 0 then
-					return
-				end
-				ApplyPanelSize(AI.Config.PanelW, AI.Config.PanelH, false)
-			end)
+			MainFrame:GetPropertyChangedSignal("AbsolutePosition"):Connect(SyncBounds)
+			MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(SyncBounds)
 		end)
 
 		local Grip = New("TextButton", {
@@ -29570,17 +29680,8 @@ do
 			return
 		end
 		AI.Config.Fullscreen = On and true or false
-		if On then
-			UI.Panel.Parent = UI.ScreenGui
-			UI.Panel.Position = UDim2.fromOffset(0, 0)
-			UI.Panel.Size = UDim2.new(1, 0, 1, 0)
-		else
-			UI.Panel.Parent = UI.MainFrame
-			UI.Panel.Position = UDim2.new(0, 0, 0, 36)
-			UI.Panel.Size = UDim2.new(1, 0, 1, -36)
-			if (AI.Config.PanelW or 0) > 0 and (AI.Config.PanelH or 0) > 0 and AI.ApplyPanelSize then
-				AI.ApplyPanelSize(AI.Config.PanelW, AI.Config.PanelH, false)
-			end
+		if AI.SyncBounds then
+			AI.SyncBounds()
 		end
 		AI.SetStatus(On and "fullscreen" or "ukuran normal", Theme.Muted)
 		AI.Rerender()
@@ -29773,11 +29874,17 @@ do
 			return
 		end
 
-		local Ok, Err = CreateUI()
+		local OkCall, Ok, Err = pcall(CreateUI)
+		if not OkCall then
+			warn("[Cobalt AI] CreateUI error: " .. tostring(Ok))
+			return
+		end
 		if not Ok then
 			warn("[Cobalt AI] " .. tostring(Err))
 			return
 		end
+
+		print("[Cobalt AI] panel siap. Tombol 'AI' di kiri atas jendela Cobalt, atau panggil getgenv().CobaltAI.Open()")
 
 		if AI.Config.ApiKey == "" then
 			AI.SetStatus("API key belum diisi — buka Setelan", Theme.Err)
