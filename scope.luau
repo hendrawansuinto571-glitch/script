@@ -25844,25 +25844,21 @@ for _, ScriptRef in next, ScriptsToRun do
     Defer(LoadScript, ScriptRef)
 end
 
+
 -- ══════════════════════════════════════════════════════════════════════════════
---  COBALT AI ASSISTANT  v3.3  (tombol kebuka + Dex bisa dipilih manual)
---  Chat AI yang membaca seluruh data Cobalt (remote, call, argumen, caller),
---  isi map/workspace, dan (opsional) Dex. Bisa menulis script Roblox.
---  v3.3: tombol+panel balik ke MainFrame Cobalt dengan ZIndex di atas handle
---        resize (1e7), klik dipasang langsung, Dex bisa dipilih manual.
---        riwayat chat tanpa batas, thinking dicek beneran ke API (probe),
---        Dex ikut satu file (bisa auto-load), spacing chat lebih lega.
+--  COBALT AI ASSISTANT  v2.0  (add-on, tidak mengubah logika Cobalt)
+--  Chat AI yang bisa membaca seluruh data Cobalt.
+--  v2: RichText markdown (bold/italic/warna/code), seleksi drag mouse,
+--      klik kanan → copy, syntax highlight kode.
 -- ══════════════════════════════════════════════════════════════════════════════
 do
 	local AI = {
-		Version = "3.3",
+		Version = "2.0",
 		Busy = false,
 		Messages = {},
 		Models = {},
 		Bubbles = {},
 		Selection = nil,
-		DexLoaded = false,
-		DexLoading = false,
 		Config = {
 			BaseUrl = "https://api.cosmosin.io/v1",
 			ApiKey = "",
@@ -25870,21 +25866,7 @@ do
 			Temperature = 0.3,
 			IncludeContext = true,
 			IncludeArgs = true,
-			IncludeWorld = true,
-			IncludeDex = true,
-			Unlimited = true,
 			MaxContextChars = 48000,
-			Thinking = "off",
-			ThinkingSupported = false,
-			ThinkingFormat = "auto",
-			UIScale = 1,
-			MaxWorldItems = 260,
-			PanelW = 0,
-			PanelH = 0,
-			Fullscreen = false,
-			AutoDex = false,
-			DexUrl = "",
-			DexPath = "",
 		},
 	}
 	getgenv().CobaltAI = AI
@@ -25894,8 +25876,7 @@ do
 		Panel = Color3.fromRGB(17, 17, 17),
 		Card = Color3.fromRGB(26, 26, 26),
 		CardHover = Color3.fromRGB(35, 35, 35),
-		CodeBg = Color3.fromRGB(16, 18, 22),
-		CodeHead = Color3.fromRGB(24, 27, 33),
+		CodeBg = Color3.fromRGB(18, 20, 24),
 		Stroke = Color3.fromRGB(40, 40, 40),
 		Text = Color3.fromRGB(232, 232, 232),
 		Muted = Color3.fromRGB(148, 148, 148),
@@ -25908,7 +25889,7 @@ do
 
 	local ConfigPath = "CobaltAI/config.json"
 
-	-- Declared early: selection/context-menu/bubble code all close over these.
+	-- Declared early: the selection/context-menu/bubble code below all close over it.
 	local UI = {}
 
 	--// ───────────────────────────── Helpers ───────────────────────────── \\--
@@ -26014,7 +25995,8 @@ do
 			end,
 		}
 		for _, Fn in ipairs(Fns) do
-			if pcall(Fn) then
+			local Ok = pcall(Fn)
+			if Ok then
 				return true
 			end
 		end
@@ -26022,19 +26004,6 @@ do
 	end
 
 	AI.Copy = CopyToClipboard
-
-	local function SaveText(FileName, Text)
-		if not writefile then
-			return false
-		end
-		local Ok = pcall(function()
-			if isfolder and makefolder and not isfolder("CobaltAI") then
-				makefolder("CobaltAI")
-			end
-			writefile("CobaltAI/" .. FileName, Text)
-		end)
-		return Ok
-	end
 
 	--// ───────────────────────────── HTTP ───────────────────────────── \\--
 
@@ -26210,298 +26179,12 @@ do
 		return List
 	end
 
-	--// ───────────── World / map snapshot (yang "dilihat" Dex) ───────────── \\--
-
-	local function ServiceList()
-		local Out = {}
-
-		-- Semua service top-level, bukan cuma daftar tetap:
-		-- ini yang bikin AI bisa lihat DataModel selengkap Dex.
-		local OkKids, Kids = pcall(function()
-			return game:GetChildren()
-		end)
-		if OkKids and type(Kids) == "table" then
-			for _, Child in ipairs(Kids) do
-				local OkName, Name = pcall(function()
-					return Child.Name
-				end)
-				if OkName and type(Name) == "string" then
-					Out[Name] = Child
-				end
-			end
-		end
-
-		local Names = {
-			"Workspace", "Players", "Lighting", "ReplicatedStorage", "ReplicatedFirst",
-			"StarterGui", "StarterPack", "StarterPlayer", "SoundService", "Teams",
-			"Chat", "TextChatService", "CoreGui",
-		}
-		for _, Name in ipairs(Names) do
-			if not Out[Name] then
-				local Ok, Svc = pcall(function()
-					return game:GetService(Name)
-				end)
-				if Ok and Svc then
-					Out[Name] = Svc
-				end
-			end
-		end
-		return Out
-	end
-
-	local function CountDescendants(Root, Limit)
-		local Total, Parts, Scripts, Models = 0, 0, 0, 0
-		local Ok, List = pcall(function()
-			return Root:GetDescendants()
-		end)
-		if not Ok or type(List) ~= "table" then
-			return 0, 0, 0, 0
-		end
-		for _, Item in ipairs(List) do
-			Total = Total + 1
-			if Total > (Limit or 60000) then
-				break
-			end
-			local Class = Item.ClassName
-			if Class == "Part" or Class == "MeshPart" or Class == "UnionOperation" or Class == "WedgePart" then
-				Parts = Parts + 1
-			elseif Class == "Model" then
-				Models = Models + 1
-			elseif Class == "LocalScript" or Class == "Script" or Class == "ModuleScript" then
-				Scripts = Scripts + 1
-			end
-		end
-		return Total, Parts, Models, Scripts
-	end
-
-	local function BuildWorldSnapshot(Push)
-		local Svc = ServiceList()
-		local Limit = AI.Config.MaxWorldItems
-
-		local Workspace = Svc.Workspace
-		if not Workspace then
-			Push("(workspace tidak tersedia)")
-			return
-		end
-
-		local Total, Parts, Models, Scripts = CountDescendants(Workspace, 80000)
-		Push(("workspace: descendants=%d parts=%d models=%d scripts=%d"):format(Total, Parts, Models, Scripts))
-
-		-- Daftar seluruh service (isi DataModel) — sama seperti root Dex
-		local SvcNames = {}
-		for Name in pairs(Svc) do
-			table.insert(SvcNames, Name)
-		end
-		table.sort(SvcNames)
-		Push("")
-		Push(("== SERVICE / DATAMODEL (%d) =="):format(#SvcNames))
-		for Index, Name in ipairs(SvcNames) do
-			if Index > 70 then
-				Push(("  … %d service lain dipotong"):format(#SvcNames - 70))
-				break
-			end
-			local Service = Svc[Name]
-			local OkKids, Kids = pcall(function()
-				return Service:GetChildren()
-			end)
-			local Count = (OkKids and type(Kids) == "table") and #Kids or -1
-			Push(("  %s [%s] children=%s"):format(Name, tostring(Service.ClassName), Count >= 0 and tostring(Count) or "?"))
-		end
-
-		local Cam = Workspace.CurrentCamera
-		if Cam then
-			Push(("camera: pos=%s cframe_look=%s fov=%d"):format(tostring(Cam.CFrame.Position), tostring(Cam.CFrame.LookVector), math.floor(Cam.FieldOfView or 70)))
-		end
-
-		local Terrain = Workspace:FindFirstChildOfClass("Terrain")
-		Push(("terrain: %s"):format(Terrain and "ada" or "tidak ada"))
-
-		-- Top-level workspace children
-		local Kids = {}
-		for _, Child in ipairs(Workspace:GetChildren()) do
-			table.insert(Kids, Child)
-		end
-		table.sort(Kids, function(A, B)
-			return A.Name < B.Name
-		end)
-
-		Push("")
-		Push(("== WORKSPACE CHILDREN (%d) =="):format(#Kids))
-		local Shown = 0
-		for _, Child in ipairs(Kids) do
-			if Shown >= Limit then
-				Push(("… %d item lain dipotong"):format(#Kids - Shown))
-				break
-			end
-			Shown = Shown + 1
-			local Extra = ""
-			if Child:IsA("BasePart") then
-				Extra = (" pos=%s"):format(tostring(Child.Position))
-			elseif Child:IsA("Model") then
-				local Ok, Pivot = pcall(function()
-					return Child:GetPivot().Position
-				end)
-				Extra = Ok and (" pivot=" .. tostring(Pivot)) or ""
-			end
-			Push(("  %s [%s]%s"):format(Child.Name, Child.ClassName, Extra))
-		end
-
-		-- Players
-		local Players = Svc.Players
-		if Players then
-			Push("")
-			Push("== PLAYERS ==")
-			for _, Player in ipairs(Players:GetPlayers()) do
-				local Char = Player.Character
-				local Root = Char and Char:FindFirstChild("HumanoidRootPart")
-				local Hum = Char and Char:FindFirstChildOfClass("Humanoid")
-				Push(("  %s | char=%s | hp=%s | pos=%s"):format(
-					Player.Name,
-					Char and Char.Name or "nil",
-					Hum and tostring(math.floor(Hum.Health)) or "?",
-					Root and tostring(Root.Position) or "?"
-				))
-			end
-			local LocalPlayer = Players.LocalPlayer
-			if LocalPlayer then
-				local Bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-				if Bp then
-					local Tools = {}
-					for _, T in ipairs(Bp:GetChildren()) do
-						if T:IsA("Tool") then
-							table.insert(Tools, T.Name)
-						end
-					end
-					Push(("  backpack(%d): %s"):format(#Tools, table.concat(Tools, ", ")))
-				end
-			end
-		end
-
-		-- Remotes (all, bukan cuma yang kepanggil)
-		local RS = Svc.ReplicatedStorage
-		if RS then
-			local Remotes = {}
-			local Ok, Found = pcall(function()
-				return RS:GetDescendants()
-			end)
-			if Ok and type(Found) == "table" then
-				for _, Item in ipairs(Found) do
-					local C = Item.ClassName
-					if C == "RemoteEvent" or C == "RemoteFunction" or C == "UnreliableRemoteEvent" or C == "BindableEvent" or C == "BindableFunction" then
-						table.insert(Remotes, Item)
-					end
-				end
-			end
-			table.sort(Remotes, function(A, B)
-				return A.Name < B.Name
-			end)
-			Push("")
-			Push(("== REMOTE DI REPLICATEDSTORAGE (%d) =="):format(#Remotes))
-			for Index, Item in ipairs(Remotes) do
-				if Index > 200 then
-					Push(("… %d remote lain"):format(#Remotes - 200))
-					break
-				end
-				Push(("  %s [%s]"):format(SafePath(Item), Item.ClassName))
-			end
-		end
-
-		-- Scripts
-		local ScriptList = {}
-		local function CollectScripts(Root, Label)
-			if not Root then
-				return
-			end
-			local Ok, Found = pcall(function()
-				return Root:GetDescendants()
-			end)
-			if not Ok or type(Found) ~= "table" then
-				return
-			end
-			for _, Item in ipairs(Found) do
-				local C = Item.ClassName
-				if C == "LocalScript" or C == "ModuleScript" or C == "Script" then
-					table.insert(ScriptList, { Item = Item, Root = Label })
-				end
-			end
-		end
-		CollectScripts(RS, "ReplicatedStorage")
-		CollectScripts(Workspace, "Workspace")
-		if Svc.StarterPlayer then
-			CollectScripts(Svc.StarterPlayer, "StarterPlayer")
-		end
-		if Svc.StarterGui then
-			CollectScripts(Svc.StarterGui, "StarterGui")
-		end
-		if Svc.ReplicatedFirst then
-			CollectScripts(Svc.ReplicatedFirst, "ReplicatedFirst")
-		end
-
-		table.sort(ScriptList, function(A, B)
-			return A.Item.Name < B.Item.Name
-		end)
-		Push("")
-		Push(("== SCRIPTS (%d) =="):format(#ScriptList))
-		for Index, Entry in ipairs(ScriptList) do
-			if Index > 160 then
-				Push(("… %d script lain"):format(#ScriptList - 160))
-				break
-			end
-			Push(("  [%s] %s [%s]"):format(Entry.Root, SafePath(Entry.Item), Entry.Item.ClassName))
-		end
-
-		-- Lighting / environment
-		local Lighting = Svc.Lighting
-		if Lighting then
-			Push("")
-			Push(("== LIGHTING == clock=%s brightness=%s ambient=%s outdoor=%s fogEnd=%s"):format(
-				tostring(Lighting.ClockTime),
-				tostring(Lighting.Brightness),
-				tostring(Lighting.Ambient),
-				tostring(Lighting.OutdoorAmbient),
-				tostring(Lighting.FogEnd)
-			))
-		end
-
-		-- Nil instances (Dex "Nil Instances" tab)
-		if getnilinstances then
-			local Ok, Nils = pcall(getnilinstances)
-			if Ok and type(Nils) == "table" then
-				Push("")
-				Push(("== NIL INSTANCES (%d) =="):format(#Nils))
-				for Index, Item in ipairs(Nils) do
-					if Index > 80 then
-						Push(("… %d lagi"):format(#Nils - 80))
-						break
-					end
-					local OkPath, Path = pcall(function()
-						return Item:GetFullName()
-					end)
-					Push(("  %s [%s]"):format(OkPath and Path or "?", Item.ClassName))
-				end
-			end
-		end
-
-		-- Executor-side globals Dex exposes in Env Explorer
-		local Genv = getgenv()
-		if type(Genv) == "table" then
-			local Keys = {}
-			for Key in pairs(Genv) do
-				table.insert(Keys, tostring(Key))
-			end
-			table.sort(Keys)
-			Push("")
-			Push(("== getgenv() KEYS (%d) =="):format(#Keys))
-			Push("  " .. table.concat(Keys, ", "))
-		end
-	end
-
 	local function BuildSnapshot()
 		local Shared = Services()
 		local Config = AI.Config
 		local Lines = {}
 		local Size = 0
-		local Limit = (Config.Unlimited or Config.MaxContextChars == 0) and math.huge or Config.MaxContextChars
+		local Limit = Config.MaxContextChars
 
 		local function Push(Line)
 			if Size + #Line > Limit then
@@ -26528,122 +26211,114 @@ do
 		for _, Entry in ipairs(Remotes) do
 			TotalCalls = TotalCalls + ((type(Entry.Log.Calls) == "table" and #Entry.Log.Calls) or 0)
 		end
-		Push(("remote_terekam=%d | total_call=%d"):format(#Remotes, TotalCalls))
+		Push(("remote_unik=%d | total_call=%d"):format(#Remotes, TotalCalls))
 
 		if #Remotes == 0 then
 			Push("")
 			Push("(Belum ada remote yang tercatat. Minta user melakukan aktivitas di game dulu.)")
-		else
-			local Names = {}
-			for Index, Entry in ipairs(Remotes) do
-				if Index > 400 then
-					break
-				end
-				table.insert(Names, ("%s%s"):format(Entry.Direction == "Outgoing" and ">" or "<", tostring(Entry.Log.Instance.Name)))
+			return table.concat(Lines, "\n")
+		end
+
+		local Names = {}
+		for Index, Entry in ipairs(Remotes) do
+			if Index > 400 then
+				break
 			end
-			Push("")
-			Push("== DAFTAR NAMA REMOTE (out=> / in=<) ==")
-			Push(table.concat(Names, ", "))
+			table.insert(Names, ("%s%s"):format(Entry.Direction == "Outgoing" and ">" or "<", tostring(Entry.Log.Instance.Name)))
+		end
+		Push("")
+		Push("== DAFTAR NAMA REMOTE (out=> / in=<) ==")
+		Push(table.concat(Names, ", "))
 
-			Push("")
-			Push("== DETAIL REMOTE (urut dari paling sering dipanggil) ==")
+		Push("")
+		Push("== DETAIL REMOTE (urut dari paling sering dipanggil) ==")
 
-			local Shown = 0
-			for Index, Entry in ipairs(Remotes) do
-				if Index > 300 then
-					Push(("… %d remote lain tidak ditampilkan"):format(#Remotes - 300))
-					break
-				end
+		local Shown = 0
+		for Index, Entry in ipairs(Remotes) do
+			if Index > 300 then
+				Push(("… %d remote lain tidak ditampilkan (batas konteks)"):format(#Remotes - 300))
+				break
+			end
 
-				local Log = Entry.Log
-				local Instance = Log.Instance
-				local Calls = type(Log.Calls) == "table" and Log.Calls or {}
+			local Log = Entry.Log
+			local Instance = Log.Instance
+			local Calls = type(Log.Calls) == "table" and Log.Calls or {}
 
-				local Header = ("[%s] %s (%s) calls=%d path=%s%s%s"):format(
-					Entry.Direction,
-					tostring(Instance.Name),
-					tostring(Instance.ClassName),
-					#Calls,
-					SafePath(Instance),
-					Log.Blocked and " BLOCKED" or "",
-					Log.Ignored and " IGNORED" or ""
-				)
-				if not Push(Header) then
-					break
-				end
-				Shown = Shown + 1
+			local Header = ("[%s] %s (%s) calls=%d path=%s%s%s"):format(
+				Entry.Direction,
+				tostring(Instance.Name),
+				tostring(Instance.ClassName),
+				#Calls,
+				SafePath(Instance),
+				Log.Blocked and " BLOCKED" or "",
+				Log.Ignored and " IGNORED" or ""
+			)
+			if not Push(Header) then
+				break
+			end
+			Shown = Shown + 1
 
-				local LimitCalls = math.min(#Calls, 4)
-				for CallIndex = 1, LimitCalls do
-					local Info = Calls[CallIndex]
-					if type(Info) == "table" then
-						local Relative = (Info.CreationTime or StartTime) - StartTime
-						local Origin = Info.Origin and SafePath(Info.Origin) or "?"
-						local FunctionName = "?"
-						if typeof(Info.Function) == "function" then
-							local Ok, Res = pcall(function()
-								return debug.info(Info.Function, "n")
-							end)
-							FunctionName = Ok and tostring(Res) or "?"
-						end
+			local LimitCalls = math.min(#Calls, 4)
+			for CallIndex = 1, LimitCalls do
+				local Info = Calls[CallIndex]
+				if type(Info) == "table" then
+					local Relative = (Info.CreationTime or StartTime) - StartTime
+					local Origin = Info.Origin and SafePath(Info.Origin) or "?"
+					local FunctionName = "?"
+					if typeof(Info.Function) == "function" then
+						local Ok, Res = pcall(function()
+							return debug.info(Info.Function, "n")
+						end)
+						FunctionName = Ok and tostring(Res) or "?"
+					end
 
-						local ArgsText = Config.IncludeArgs and FormatArgs(Info.Arguments) or "(argumen dimatikan)"
-						local Line = ("  #%d t=%.1fs origin=%s:%s fn=%s%s args=%s"):format(
-							CallIndex,
-							Relative,
-							Origin,
-							tostring(Info.Line or "?"),
-							FunctionName,
-							Info.IsExecutor and " [executor]" or "",
-							ArgsText
-						)
-						if not Push(Line) then
-							break
-						end
+					local ArgsText = Config.IncludeArgs and FormatArgs(Info.Arguments) or "(argumen dimatikan)"
+					local Line = ("  #%d t=%.1fs origin=%s:%s fn=%s%s args=%s"):format(
+						CallIndex,
+						Relative,
+						Origin,
+						tostring(Info.Line or "?"),
+						FunctionName,
+						Info.IsExecutor and " [executor]" or "",
+						ArgsText
+					)
+					if not Push(Line) then
+						break
 					end
 				end
-			end
-
-			if Shown < #Remotes then
-				Push(("… total %d remote, %d ditampilkan penuh"):format(#Remotes, Shown))
-			end
-
-			Push("")
-			Push("== AKTIVITAS TERAKHIR ==")
-			local Timeline = {}
-			for _, Entry in ipairs(Remotes) do
-				local Calls = type(Entry.Log.Calls) == "table" and Entry.Log.Calls or {}
-				local FirstIndex = math.max(1, #Calls - 2)
-				for CallIndex = FirstIndex, #Calls do
-					local Info = Calls[CallIndex]
-					if type(Info) == "table" then
-						table.insert(Timeline, {
-							Time = Info.CreationTime or 0,
-							Text = ("%.1fs %s %s %s"):format(
-								(Info.CreationTime or StartTime) - StartTime,
-								Entry.Direction == "Outgoing" and "OUT" or "IN",
-								tostring(Entry.Log.Instance.Name),
-								Config.IncludeArgs and FormatArgs(Info.Arguments, 120) or ""
-							),
-						})
-					end
-				end
-			end
-			table.sort(Timeline, function(Left, Right)
-				return Left.Time > Right.Time
-			end)
-			for Index = 1, math.min(#Timeline, 40) do
-				Push("  " .. Timeline[Index].Text)
 			end
 		end
 
-		if Config.IncludeWorld then
-			Push("")
-			Push("== ISI MAP (yang dilihat Dex) ==")
-			local Ok = pcall(BuildWorldSnapshot, Push)
-			if not Ok then
-				Push("(gagal membaca workspace)")
+		if Shown < #Remotes then
+			Push(("… total %d remote, %d ditampilkan penuh"):format(#Remotes, Shown))
+		end
+
+		Push("")
+		Push("== AKTIVITAS TERAKHIR ==")
+		local Timeline = {}
+		for _, Entry in ipairs(Remotes) do
+			local Calls = type(Entry.Log.Calls) == "table" and Entry.Log.Calls or {}
+			local FirstIndex = math.max(1, #Calls - 2)
+			for CallIndex = FirstIndex, #Calls do
+				local Info = Calls[CallIndex]
+				if type(Info) == "table" then
+					table.insert(Timeline, {
+						Time = Info.CreationTime or 0,
+						Text = ("%.1fs %s %s %s"):format(
+							(Info.CreationTime or StartTime) - StartTime,
+							Entry.Direction == "Outgoing" and "OUT" or "IN",
+							tostring(Entry.Log.Instance.Name),
+							Config.IncludeArgs and FormatArgs(Info.Arguments, 120) or ""
+						),
+					})
+				end
 			end
+		end
+		table.sort(Timeline, function(Left, Right)
+			return Left.Time > Right.Time
+		end)
+		for Index = 1, math.min(#Timeline, 40) do
+			Push("  " .. Timeline[Index].Text)
 		end
 
 		return table.concat(Lines, "\n")
@@ -26706,7 +26381,6 @@ do
 		Del = "#ff7b72",
 		Heading = "#8ab4ff",
 		InlineCode = "#7ee787",
-		Table = "#c9d1d9",
 	}
 
 	local NamedColor = {
@@ -26932,7 +26606,7 @@ do
 	for _, Word in ipairs({
 		"local", "function", "end", "if", "then", "else", "elseif", "for", "while",
 		"do", "return", "break", "continue", "and", "or", "not", "nil", "true",
-		"false", "in", "repeat", "until", "type", "export", "self",
+		"false", "in", "repeat", "until", "type", "export", "self", "elseif",
 	}) do
 		LuaKeywords[Word] = true
 	end
@@ -27328,7 +27002,7 @@ do
 		if Block.kind == "space" then
 			New("Frame", {
 				BackgroundTransparency = 1,
-				Size = UDim2.new(1, 0, 0, 6),
+				Size = UDim2.new(1, 0, 0, 4),
 				Parent = Parent,
 			})
 			return
@@ -27337,12 +27011,12 @@ do
 		local IsCode = Block.kind == "code"
 		local Size = Opts.size or 13
 		local Kind = Opts.font or "sans"
-		local LineHeight = Opts.lineHeight or math.floor(Size * 1.62)
+		local LineHeight = Opts.lineHeight or math.floor(Size * 1.55)
 
 		if IsCode then
 			Kind = "mono"
 			Size = math.max(11, Size - 2)
-			LineHeight = math.floor(Size * 1.55)
+			LineHeight = math.floor(Size * 1.5)
 		end
 
 		local Wrapper = New("Frame", {
@@ -27357,105 +27031,25 @@ do
 		if IsCode then
 			Round(Wrapper, 6)
 			Stroke(Wrapper, Theme.Stroke, 1)
-
-			-- Header row: looks like a table header
-			local Head = New("Frame", {
-				BackgroundColor3 = Theme.CodeHead,
-				BorderSizePixel = 0,
-				Size = UDim2.new(1, 0, 0, 24),
-				Parent = Wrapper,
-			})
-			New("UICorner", { CornerRadius = UDim.new(0, 6), Parent = Head })
-			New("Frame", {
-				BackgroundColor3 = Theme.CodeHead,
-				BorderSizePixel = 0,
-				Position = UDim2.new(0, 0, 1, -8),
-				Size = UDim2.new(1, 0, 0, 8),
-				Parent = Head,
-			})
-
-			New("TextLabel", {
-				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(9, 0),
-				Size = UDim2.new(0, 150, 1, 0),
-				Text = ("CODE · %s · %d baris"):format((Block.lang or "text"):upper(), #Block.lines),
-				TextColor3 = Theme.Muted,
-				TextSize = 10,
-				Font = Enum.Font.GothamBold,
-				TextXAlignment = Enum.TextXAlignment.Left,
-				Parent = Head,
-			})
-
-			local Actions = New("Frame", {
-				BackgroundTransparency = 1,
-				AnchorPoint = Vector2.new(1, 0.5),
-				Position = UDim2.new(1, -6, 0.5, 0),
-				Size = UDim2.fromOffset(120, 18),
-				Parent = Head,
-			}, {
-				New("UIListLayout", {
-					FillDirection = Enum.FillDirection.Horizontal,
-					HorizontalAlignment = Enum.HorizontalAlignment.Right,
-					VerticalAlignment = Enum.VerticalAlignment.Center,
-					Padding = UDim.new(0, 4),
-					SortOrder = Enum.SortOrder.LayoutOrder,
-				}),
-			})
-
-			local function CodeAction(Text, Order, Callback)
-				local Btn = New("TextButton", {
-					LayoutOrder = Order,
-					BackgroundColor3 = Theme.Card,
-					Size = UDim2.fromOffset(52, 16),
-					Text = Text,
-					TextColor3 = Theme.Muted,
-					TextSize = 9,
-					Font = Enum.Font.GothamMedium,
-					AutoButtonColor = false,
-					Parent = Actions,
-				})
-				Round(Btn, 3)
-				Btn.MouseEnter:Connect(function()
-					Btn.BackgroundColor3 = Theme.CardHover
-					Btn.TextColor3 = Theme.Text
-				end)
-				Btn.MouseLeave:Connect(function()
-					Btn.BackgroundColor3 = Theme.Card
-					Btn.TextColor3 = Theme.Muted
-				end)
-				Btn.MouseButton1Click:Connect(Callback)
-				return Btn
-			end
-
-			local RawCode = table.concat(Block.lines, "\n")
-			CodeAction("Copy", 1, function()
-				CopyToClipboard(RawCode)
-				AI.SetStatus("kode disalin (" .. #RawCode .. " char)", Theme.Ok)
-			end)
-			CodeAction("Simpan", 2, function()
-				local Ext = (Block.lang == "lua" or Block.lang == "luau") and "lua" or "txt"
-				local Name = ("ai_script_%d.%s"):format(os.time and os.time() or math.random(1, 999999), Ext)
-				if SaveText(Name, RawCode) then
-					AI.SetStatus("disimpan: CobaltAI/" .. Name, Theme.Ok)
-				else
-					AI.SetStatus("executor tidak mendukung writefile", Theme.Err)
-				end
-			end)
-
 			New("UIPadding", {
 				PaddingLeft = UDim.new(0, 8),
 				PaddingRight = UDim.new(0, 8),
 				PaddingTop = UDim.new(0, 6),
-				PaddingBottom = UDim.new(0, 8),
+				PaddingBottom = UDim.new(0, 6),
 				Parent = Wrapper,
 			})
-
-			local Spacer = New("Frame", {
-				BackgroundTransparency = 1,
-				Size = UDim2.new(1, 0, 0, 24),
-				Parent = Wrapper,
-			})
-			Spacer.ZIndex = 1
+			if Block.lang then
+				New("TextLabel", {
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, 0, 0, 12),
+					Text = Block.lang:upper(),
+					TextColor3 = Theme.Muted,
+					TextSize = 9,
+					Font = Enum.Font.GothamBold,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					Parent = Wrapper,
+				})
+			end
 		end
 
 		local Holder = New("Frame", {
@@ -27710,7 +27304,7 @@ do
 		local Menu = New("Frame", {
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
-			Size = UDim2.fromOffset(190, #Items * 26 + 8),
+			Size = UDim2.fromOffset(178, #Items * 26 + 8),
 			ZIndex = 200,
 			Parent = UI.Panel,
 		})
@@ -27760,7 +27354,7 @@ do
 
 		local PanelPos = UI.Panel.AbsolutePosition
 		local PanelSize = UI.Panel.AbsoluteSize
-		local LocalX = math.clamp(X - PanelPos.X, 0, math.max(0, PanelSize.X - 194))
+		local LocalX = math.clamp(X - PanelPos.X, 0, math.max(0, PanelSize.X - 182))
 		local LocalY = math.clamp(Y - PanelPos.Y, 0, math.max(0, PanelSize.Y - Menu.AbsoluteSize.Y - 4))
 		Menu.Position = UDim2.fromOffset(LocalX, LocalY)
 
@@ -27808,17 +27402,17 @@ do
 			ZIndex = 32,
 			Parent = UI.MessagesFrame,
 		})
-		Round(BubbleFrame, 8)
+		Round(BubbleFrame, 7)
 		Stroke(BubbleFrame, IsError and Theme.Err or Theme.Stroke, 1)
 		New("UIPadding", {
-			PaddingLeft = UDim.new(0, 12),
-			PaddingRight = UDim.new(0, 12),
-			PaddingTop = UDim.new(0, 10),
-			PaddingBottom = UDim.new(0, 12),
+			PaddingLeft = UDim.new(0, 9),
+			PaddingRight = UDim.new(0, 9),
+			PaddingTop = UDim.new(0, 6),
+			PaddingBottom = UDim.new(0, 7),
 			Parent = BubbleFrame,
 		})
 		New("UIListLayout", {
-			Padding = UDim.new(0, 6),
+			Padding = UDim.new(0, 3),
 			SortOrder = Enum.SortOrder.LayoutOrder,
 			Parent = BubbleFrame,
 		})
@@ -27826,7 +27420,7 @@ do
 		local HeadRow = New("Frame", {
 			LayoutOrder = 1,
 			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 16),
+			Size = UDim2.new(1, 0, 0, 14),
 			ZIndex = 33,
 			Parent = BubbleFrame,
 		})
@@ -27885,7 +27479,7 @@ do
 			Parent = BubbleFrame,
 		}, {
 			New("UIListLayout", {
-				Padding = UDim.new(0, 8),
+				Padding = UDim.new(0, 4),
 				SortOrder = Enum.SortOrder.LayoutOrder,
 			}),
 		})
@@ -27919,7 +27513,7 @@ do
 				Bubble.Doc = Doc
 
 				local PanelWidth = (UI.Panel and UI.Panel.AbsoluteSize.X) or 520
-				local MaxWidth = math.max(120, PanelWidth - 66)
+				local MaxWidth = math.max(120, PanelWidth - 62)
 
 				Bubble.Blocks = {}
 
@@ -27969,6 +27563,8 @@ do
 
 	local Dragging = false
 
+	-- InputObject.Position and GetMouseLocation can disagree across executors/insets;
+	-- prefer the position carried by the input event and fall back to the mouse API.
 	local function InputPosition(Input, UIS)
 		local Ok, Pos = pcall(function()
 			return Input.Position
@@ -28117,294 +27713,18 @@ do
 		end)
 	end
 
-	--// ───────────────────────── Thinking support ───────────────────────── \\--
-
-	local ThinkingModels = {
-		"thinking", "reason", "reasoning", "o1", "o3", "o4", "deepseek-r",
-		"qwq", "magistral", "glm-z", "phi-4-reasoning", "sonnet-4-thinking",
-	}
-
-	local function ModelSupportsThinking(Id)
-		local Lower = tostring(Id or ""):lower()
-		for _, Pattern in ipairs(ThinkingModels) do
-			if Lower:find(Pattern, 1, true) then
-				return true
-			end
-		end
-		return false
-	end
-
-	AI.ModelSupportsThinking = ModelSupportsThinking
-
-	local function ThinkingFormat()
-		local Mode = tostring(AI.Config.ThinkingFormat or "auto"):lower()
-		if Mode ~= "auto" then
-			return Mode
-		end
-		local Model = tostring(AI.Config.Model or ""):lower()
-		local Base = tostring(AI.Config.BaseUrl or ""):lower()
-		if Base:find("anthropic", 1, true) or Model:find("claude", 1, true) then
-			return "anthropic"
-		end
-		if Model:find("deepseek", 1, true) or Model:find("qwq", 1, true) or Model:find("glm", 1, true) or Model:find("kimi", 1, true) then
-			return "budget"
-		end
-		return "effort"
-	end
-
-	local function ThinkingPayload(Level, Format)
-		Level = Level or AI.Config.Thinking
-		if Level == "off" or not AI.Config.ThinkingSupported then
-			return nil
-		end
-		Format = Format or ThinkingFormat()
-		local Budget = (Level == "high" and 16000) or (Level == "medium" and 8000) or 4000
-		if Format == "anthropic" then
-			return { thinking = { type = "enabled", budget_tokens = Budget } }
-		elseif Format == "budget" then
-			return { thinking = { type = "enabled", budget_tokens = Budget } }
-		elseif Format == "effort" then
-			return { reasoning_effort = Level }
-		end
-		return { reasoning_effort = Level }
-	end
-
-	--// ───────────────────────── Dex embed ───────────────────────── \\--
-
-	-- Dex TIDAK di-embed ke file ini: file Cobalt harus tetap ~1 MB supaya
-	-- executor (Solara) mau meng-compile-nya. Dex dibaca dari workspace.
-	local DexPaths = {
-		"Dex.lua", "dex.lua", "DexRE.lua", "Dex (1).lua", "out.lua",
-		"CobaltAI/Dex.lua", "CobaltAI/dex.lua", "CobaltAI/out.lua",
-		"workspace/Dex.lua", "scripts/Dex.lua", "autoexec/Dex.lua",
-	}
-
-	-- File .lua/.luau lain di workspace (untuk auto-cari kalau namanya beda)
-	local function DexScanList()
-		local Out = {}
-		if not listfiles then
-			return Out
-		end
-		local Ok, All = pcall(listfiles)
-		if not Ok or type(All) ~= "table" then
-			return Out
-		end
-		for _, Entry in ipairs(All) do
-			if type(Entry) == "string" and Entry:lower():match("%.luau?$") then
-				table.insert(Out, Entry)
-			end
-			if #Out >= 120 then
-				break
-			end
-		end
-		return Out
-	end
-
-	local function LooksLikeDex(Text)
-		if type(Text) ~= "string" or #Text < 2000 then
-			return false
-		end
-		local Head = Text:sub(1, 4000):lower()
-		local IsDex = Head:find("dex", 1, true) ~= nil
-		local IsExplorer = Head:find("explorer", 1, true) ~= nil
-			or Head:find("recontinued", 1, true) ~= nil
-			or Head:find("instance", 1, true) ~= nil
-		return IsDex and IsExplorer
-	end
-
-	local function ReadDexSource()
-		if not (isfile and readfile) then
-			return nil, "executor tidak punya readfile/isfile"
-		end
-
-		local Tried = {}
-
-		-- 0) path yang pernah dipilih manual
-		local Saved = tostring(AI.Config.DexPath or "")
-		if Saved ~= "" then
-			local OkRead, Content = pcall(readfile, Saved)
-			if OkRead and type(Content) == "string" and #Content > 2000 then
-				return Content, Saved
-			end
-			table.insert(Tried, Saved)
-		end
-
-		-- 1) nama yang sudah dikenal: langsung pakai
-		for _, Path in ipairs(DexPaths) do
-			local OkExists, Exists = pcall(isfile, Path)
-			if OkExists and Exists then
-				local OkRead, Content = pcall(readfile, Path)
-				if OkRead and type(Content) == "string" and #Content > 2000 then
-					return Content, Path
-				end
-			end
-			table.insert(Tried, Path)
-		end
-
-		-- 2) nama lain: cocokkan isi file
-		for _, Path in ipairs(DexScanList()) do
-			if not Tried[Path] then
-				local OkRead, Content = pcall(readfile, Path)
-				if OkRead and LooksLikeDex(Content) then
-					return Content, Path
-				end
-			end
-		end
-
-		-- 3) URL (opsional)
-		local Url = tostring(AI.Config.DexUrl or "")
-		if Url ~= "" then
-			local OkFetch, Body = pcall(function()
-				return game:HttpGet(Url)
-			end)
-			if OkFetch and type(Body) == "string" and #Body > 2000 then
-				return Body, Url
-			end
-		end
-
-		return nil, "tidak ada file Dex di workspace (dicoba: " .. table.concat(Tried, ", ") .. ")"
-	end
-
-	-- Pilih file Dex manual (kalau auto-cari tidak menemukan)
-	function AI.PickDex()
-		local Fn = (openfiledialog or openfiledialog)
-		if not Fn then
-			AI.SetStatus("executor tidak punya openfiledialog — taruh Dex.lua di workspace", Theme.Err)
-			return false
-		end
-		local Ok, Path = pcall(Fn, { Filter = { { "Lua", { "*.lua", "*.luau", "*.txt" } } } })
-		if not Ok or type(Path) ~= "string" or Path == "" then
-			AI.SetStatus("file tidak dipilih", Theme.Muted)
-			return false
-		end
-		local OkRead, Content = pcall(readfile, Path)
-		if not OkRead or type(Content) ~= "string" or #Content < 500 then
-			AI.SetStatus("gagal baca " .. Path, Theme.Err)
-			return false
-		end
-		AI.Config.DexPath = Path
-		AI.DexLoaded = false
-		local OkLoad, Err = pcall(function()
-			local Loaded = loadstring(Content, "DexRE")
-			if not Loaded then
-				error("loadstring gagal")
-			end
-			return Loaded()
-		end)
-		if OkLoad then
-			AI.DexLoaded = true
-			AI.DexSourcePath = Path
-			AI.SetStatus("Dex aktif dari " .. Path, Theme.Ok)
-			if UI.DexButton then
-				UI.DexButton.Text = "Dex ok"
-				UI.DexButton.TextColor3 = Theme.Ok
-			end
-			SaveConfig()
-			return true
-		end
-		AI.SetStatus("Dex gagal: " .. tostring(Err), Theme.Err)
-		return false
-	end
-
-	function AI.LoadDex()
-		if AI.DexLoaded then
-			AI.SetStatus("Dex sudah aktif (tombol DexRE di atas)", Theme.Ok)
-			return true
-		end
-		if AI.DexLoading then
-			return false
-		end
-		if not loadstring then
-			AI.SetStatus("executor tidak punya loadstring", Theme.Err)
-			return false
-		end
-
-		AI.DexLoading = true
-		AI.SetStatus("mencari Dex di workspace…", Theme.Muted)
-
-		local Source, Where = ReadDexSource()
-		if not Source then
-			AI.DexLoading = false
-			AI.SetStatus("Dex tidak ditemukan: " .. tostring(Where), Theme.Err)
-			-- Diagnosa: tampilkan isi workspace yang benar-benar terbaca
-			local Listing = {}
-			if listfiles then
-				local OkAll, All = pcall(listfiles)
-				if OkAll and type(All) == "table" then
-					for Index, Entry in ipairs(All) do
-						if Index > 40 then
-							table.insert(Listing, "  …")
-							break
-						end
-						table.insert(Listing, "  " .. tostring(Entry))
-					end
-				end
-			end
-			if #Listing == 0 then
-				table.insert(Listing, "  (listfiles() kosong / tidak tersedia)")
-			end
-
-			AI.AddBubble(
-				"error",
-				table.concat({
-					"**Dex belum bisa dimuat.**",
-					"",
-					"Penyebab: " .. tostring(Where),
-					"",
-					"### File yang terbaca di workspace executor",
-					"```",
-					table.concat(Listing, "\n"),
-					"```",
-					"",
-					"### Cara cepat",
-					"1. Klik tombol **Cari Dex** di atas, pilih file Dex kamu (mis. out.lua).",
-					"2. Atau taruh file Dex di workspace dengan nama salah satu ini:",
-					"```",
-					table.concat(DexPaths, "\n"),
-					"```",
-				}, "\n")
-			)
-			return false
-		end
-
-		local Ok, Result = pcall(function()
-			local Fn = loadstring(Source, "DexRE")
-			if not Fn then
-				error("loadstring gagal (sumber Dex " .. #Source .. " byte)")
-			end
-			return Fn()
-		end)
-
-		AI.DexLoading = false
-
-		if Ok then
-			AI.DexLoaded = true
-			AI.DexSourcePath = Where
-			AI.SetStatus("Dex aktif dari " .. tostring(Where) .. " — klik 'DexRE' di atas layar", Theme.Ok)
-			if UI.DexButton then
-				UI.DexButton.Text = "Dex ✓"
-				UI.DexButton.TextColor3 = Theme.Ok
-			end
-			return true
-		end
-
-		AI.SetStatus("Dex gagal: " .. tostring(Result), Theme.Err)
-		AI.AddBubble("error", "**Dex gagal dimuat.**\n\n```\n" .. tostring(Result) .. "\n```")
-		return false
-	end
-
 	--// ───────────────────────── System prompt ───────────────────────── \\--
 
 	local function SystemPrompt(Snapshot)
 		local Parts = {
-			'Kamu adalah "Cobalt AI", asisten analisis network traffic Roblox yang tertanam di tool Cobalt,',
-			"digabung dengan Dex (instance explorer). Kamu menerima: snapshot remote Cobalt (nama, path, jumlah call,",
-			"argumen, script pemanggil) DAN snapshot isi map (workspace, players, remotes, scripts, lighting, nil instances).",
+			'Kamu adalah "Cobalt AI", asisten analisis network traffic Roblox yang tertanam di tool Cobalt.',
+			"Kamu menerima snapshot data remote yang ditangkap Cobalt: nama remote, ClassName, path, jumlah call,",
+			"argumen call, script pemanggil (origin) dan nomor barisnya.",
 			"",
 			"Format jawaban (WAJIB, dirender sebagai RichText):",
 			"- Pakai **bold** untuk nama remote/path penting, *italic* untuk penekanan.",
 			"- Pakai `inline code` untuk nama remote, method, ClassName, dan argumen.",
-			"- Semua kode WAJIB di dalam blok ```lua supaya tampil sebagai tabel kode.",
+			"- Pakai blok ```lua untuk kode dan ```diff untuk perbandingan.",
 			"- Boleh pakai <color=#6ea8fe>teks biru</color>, <color=#3fb950>hijau</color>, <color=#ff7b72>merah</color>.",
 			"- Pakai heading (##) untuk memisah bagian, dan bullet '-' untuk daftar.",
 			"",
@@ -28415,14 +27735,12 @@ do
 			"4. Untuk 'di mana datanya nembak', cari remote yang argumennya mengandung hal terkait",
 			"   (posisi, target, damage, hit, weapon, gun, shoot, fire, mouse, Vector3, CFrame) dan jelaskan",
 			"   remote mana yang paling mungkin, urut dari yang paling sering dipanggil.",
-			"5. Kalau user minta script, tulis script LENGKAP yang bisa langsung dijalankan, pakai path remote",
-			"   yang benar-benar ada di snapshot. Jangan pakai placeholder '...' di bagian penting.",
-			"6. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data tertangkap.",
+			"5. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data tertangkap.",
 		}
 
 		if Snapshot and #Snapshot > 0 then
 			table.insert(Parts, "")
-			table.insert(Parts, "=== DATA COBALT + DEX (snapshot saat ini) ===")
+			table.insert(Parts, "=== DATA COBALT (snapshot saat ini) ===")
 			table.insert(Parts, Snapshot)
 			table.insert(Parts, "=== AKHIR DATA ===")
 		else
@@ -28442,80 +27760,38 @@ do
 			return false, "Cobalt ScreenGui belum siap."
 		end
 
-		-- Cari jendela utama Cobalt dengan yakin, bukan asal Frame pertama.
-		-- Jendela utama = frame yang punya TopBar/Sonner di dalamnya,
-		-- atau frame terbesar di ScreenGui.
-		local MainFrame = nil
-
-		local ByName = ScreenGui:FindFirstChild("MainFrame")
-		if ByName and ByName:IsA("Frame") then
-			MainFrame = ByName
-		end
-
+		local MainFrame = ScreenGui:FindFirstChild("MainFrame")
 		if not MainFrame then
 			for _, Child in ipairs(ScreenGui:GetChildren()) do
 				if Child:IsA("Frame") then
-					local HasTopBar = Child:FindFirstChild("TopBar") ~= nil
-					local HasSonner = Child:FindFirstChild("Sonner") ~= nil
-					if HasTopBar or HasSonner then
-						MainFrame = Child
-						break
-					end
+					MainFrame = Child
+					break
 				end
 			end
 		end
-
 		if not MainFrame then
-			local Best, BestArea = nil, 0
-			for _, Child in ipairs(ScreenGui:GetChildren()) do
-				if Child:IsA("Frame") then
-					local Area = (Child.AbsoluteSize.X or 0) * (Child.AbsoluteSize.Y or 0)
-					if Area >= BestArea then
-						Best, BestArea = Child, Area
-					end
-				end
-			end
-			MainFrame = Best
-		end
-
-		if not MainFrame then
-			return false, "jendela utama Cobalt tidak ditemukan."
+			return false, "MainFrame Cobalt tidak ditemukan."
 		end
 
 		UI.MainFrame = MainFrame
-		UI.ScreenGui = ScreenGui
-
-		--// Tombol + panel tinggal di ScreenGui Cobalt (bukan ScreenGui baru):
-		-- koordinatnya sama persis dengan jendela Cobalt, jadi posisinya pas.
-		-- Supaya klik tidak "dimakan" handle resize Cobalt (ZIndex 9e6),
-		-- tombol & panel pakai ZIndex di atas itu.
-		local TOP_Z = 1e7
 
 		local AiButton = New("TextButton", {
 			Name = "CobaltAIButton",
 			AnchorPoint = Vector2.new(0, 0),
 			BackgroundColor3 = Theme.Card,
-			Position = UDim2.fromOffset(74, 5),
-			Size = UDim2.fromOffset(46, 26),
+			Position = UDim2.new(0, 76, 0, 4),
+			Size = UDim2.fromOffset(40, 28),
 			Text = "AI",
 			TextColor3 = Theme.Accent,
 			TextSize = 13,
 			Font = Enum.Font.GothamBold,
 			AutoButtonColor = false,
-			Active = true,
-			Selectable = true,
-			ZIndex = TOP_Z,
+			ZIndex = 4,
 			Parent = MainFrame,
 		})
 		Round(AiButton, 5)
-		Stroke(AiButton, Theme.Accent, 1)
-		AiButton.MouseEnter:Connect(function()
-			AiButton.BackgroundColor3 = Theme.CardHover
-		end)
-		AiButton.MouseLeave:Connect(function()
-			AiButton.BackgroundColor3 = Theme.Card
-		end)
-		UI.AiButton = AiButton
+		Stroke(AiButton, Theme.Stroke, 1)
+		Hover(AiButton, Theme.Card, Theme.CardHover)
 
 		local Panel = New("Frame", {
 			Name = "CobaltAIPanel",
@@ -28524,173 +27800,11 @@ do
 			Position = UDim2.new(0, 0, 0, 36),
 			Size = UDim2.new(1, 0, 1, -36),
 			Visible = false,
-			ZIndex = TOP_Z,
+			ZIndex = 30,
 			ClipsDescendants = true,
 			Parent = MainFrame,
 		})
 		UI.Panel = Panel
-		Round(Panel, 6)
-		Stroke(Panel, Theme.Stroke, 1)
-
-		-- Klik dipasang SEKARANG, bukan di akhir CreateUI. Kalau ada satu
-		-- bagian UI yang error, tombol tetap hidup.
-		AiButton.MouseButton1Click:Connect(function()
-			if Panel.Visible then
-				AI.Close()
-			else
-				AI.Open()
-			end
-		end)
-
-		-- Zoom via UIScale so text never gets clipped by fixed pixel rows
-		UI.Scale = New("UIScale", {
-			Scale = AI.Config.UIScale or 1,
-			Parent = Panel,
-		})
-
-		--// Ukuran panel: drag grip di pojok kanan-bawah, ukuran disimpan
-		local MinW, MinH = 360, 240
-
-		local function MaxPanelSize()
-			local Size = MainFrame.AbsoluteSize
-			if Size.X < 10 or Size.Y < 10 then
-				Size = Vector2.new(640, 420)
-			end
-			-- Panel punya UIScale: offset Size diukur sebelum di-scale,
-			-- jadi batas maksimum harus dibagi scale biar tidak keluar jendela.
-			local Scale = (AI.Config.UIScale or 1)
-			if Scale < 0.2 then
-				Scale = 1
-			end
-			return math.max(MinW, math.floor(Size.X / Scale)), math.max(MinH, math.floor((Size.Y - 36) / Scale))
-		end
-
-		local function ApplyPanelSize(W, H, Remember)
-			local MaxW, MaxH = MaxPanelSize()
-			W = math.clamp(math.floor(W), MinW, MaxW)
-			H = math.clamp(math.floor(H), MinH, MaxH)
-			Panel.Size = UDim2.fromOffset(W, H)
-			if Remember ~= false then
-				AI.Config.PanelW, AI.Config.PanelH = W, H
-			end
-		end
-		AI.ApplyPanelSize = ApplyPanelSize
-
-		local function SyncBounds()
-			if AI.Config.Fullscreen then
-				Panel.Position = UDim2.fromOffset(0, 0)
-				Panel.Size = UDim2.new(1, 0, 1, 0)
-				return
-			end
-			Panel.Position = UDim2.new(0, 0, 0, 36)
-			local CustomW = AI.Config.PanelW or 0
-			local CustomH = AI.Config.PanelH or 0
-			if CustomW > 0 and CustomH > 0 then
-				ApplyPanelSize(CustomW, CustomH, false)
-			else
-				Panel.Size = UDim2.new(1, 0, 1, -36)
-			end
-		end
-		AI.SyncBounds = SyncBounds
-		SyncBounds()
-
-		pcall(function()
-			MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(SyncBounds)
-		end)
-
-		local Grip = New("TextButton", {
-			Name = "CobaltAIResizeGrip",
-			AnchorPoint = Vector2.new(1, 1),
-			BackgroundTransparency = 1,
-			Position = UDim2.new(1, -2, 1, -2),
-			Size = UDim2.fromOffset(22, 22),
-			Text = "◢",
-			TextColor3 = Theme.Muted,
-			TextSize = 13,
-			Font = Enum.Font.GothamBold,
-			AutoButtonColor = false,
-			ZIndex = 46,
-			Parent = Panel,
-		})
-
-		do
-			local OkUIS, UIS = pcall(function()
-				return game:GetService("UserInputService")
-			end)
-			local Dragging = false
-			local DragStart, DragSize
-			local MoveConn, EndConn
-
-			local function StopDrag()
-				Dragging = false
-				if MoveConn then
-					MoveConn:Disconnect()
-					MoveConn = nil
-				end
-				if EndConn then
-					EndConn:Disconnect()
-					EndConn = nil
-				end
-				Grip.TextColor3 = Theme.Muted
-				AI.Config.PanelW = Panel.AbsoluteSize.X
-				AI.Config.PanelH = Panel.AbsoluteSize.Y
-				SaveConfig()
-				if AI.Rerender then
-					AI.Rerender()
-				end
-			end
-
-			Grip.InputBegan:Connect(function(Input)
-				if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
-					return
-				end
-				if AI.Config.Fullscreen then
-					AI.SetStatus("keluar dari fullscreen dulu untuk mengubah ukuran", Theme.Muted)
-					return
-				end
-				Dragging = true
-				DragStart = Vector2.new(Input.Position.X, Input.Position.Y)
-				DragSize = Vector2.new(Panel.AbsoluteSize.X, Panel.AbsoluteSize.Y)
-				Grip.TextColor3 = Theme.Accent
-
-				if OkUIS and UIS then
-					MoveConn = UIS.InputChanged:Connect(function(Move)
-						if not Dragging then
-							return
-						end
-						if Move.UserInputType ~= Enum.UserInputType.MouseMovement and Move.UserInputType ~= Enum.UserInputType.Touch then
-							return
-						end
-						local Delta = Vector2.new(Move.Position.X, Move.Position.Y) - DragStart
-						ApplyPanelSize(DragSize.X + Delta.X, DragSize.Y + Delta.Y, false)
-					end)
-					EndConn = UIS.InputEnded:Connect(function(End)
-						if End.UserInputType == Enum.UserInputType.MouseButton1 or End.UserInputType == Enum.UserInputType.Touch then
-							StopDrag()
-						end
-					end)
-				end
-			end)
-
-			Grip.InputChanged:Connect(function(Input)
-				if Dragging or (OkUIS and UIS) then
-					return
-				end
-				if Input.UserInputType ~= Enum.UserInputType.MouseMovement then
-					return
-				end
-				local Delta = Vector2.new(Input.Position.X, Input.Position.Y) - DragStart
-				ApplyPanelSize(DragSize.X + Delta.X, DragSize.Y + Delta.Y, false)
-			end)
-
-			Grip.InputEnded:Connect(function(Input)
-				if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-					if Dragging then
-						StopDrag()
-					end
-				end
-			end)
-		end
 
 		local Header = New("Frame", {
 			BackgroundColor3 = Theme.Panel,
@@ -28703,7 +27817,7 @@ do
 		New("TextLabel", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(10, 0),
-			Size = UDim2.new(0, 150, 1, 0),
+			Size = UDim2.new(0, 220, 1, 0),
 			Text = "Cobalt AI",
 			TextColor3 = Theme.Text,
 			TextSize = 14,
@@ -28716,7 +27830,7 @@ do
 		UI.StatusLabel = New("TextLabel", {
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 96, 0, 0),
-			Size = UDim2.new(1, -566, 1, 0),
+			Size = UDim2.new(1, -360, 1, 0),
 			Text = "siap",
 			TextColor3 = Theme.Muted,
 			TextSize = 11,
@@ -28727,27 +27841,11 @@ do
 			Parent = Header,
 		})
 
-		-- Chip model: selalu ikut model yang aktif (dulu label ini diam di gpt-4o-mini)
-		UI.ModelChip = New("TextLabel", {
-			BackgroundTransparency = 1,
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -450, 0.5, 0),
-			Size = UDim2.fromOffset(108, 16),
-			Text = AI.Config.Model,
-			TextColor3 = Theme.Accent,
-			TextSize = 10,
-			Font = Enum.Font.Code,
-			TextXAlignment = Enum.TextXAlignment.Right,
-			TextTruncate = Enum.TextTruncate.AtStart,
-			ZIndex = 32,
-			Parent = Header,
-		})
-
 		local HeaderButtons = New("Frame", {
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -6, 0.5, 0),
-			Size = UDim2.fromOffset(436, 26),
+			Size = UDim2.fromOffset(230, 26),
 			ZIndex = 32,
 			Parent = Header,
 		}, {
@@ -28779,40 +27877,23 @@ do
 			return Button
 		end
 
-		-- zoom controls
-		HeaderButton("A-", 1, 26, function()
-			AI.SetScale((AI.Config.UIScale or 1) - 0.1)
-		end)
-		HeaderButton("A+", 2, 26, function()
-			AI.SetScale((AI.Config.UIScale or 1) + 0.1)
-		end)
-
-		UI.DexButton = HeaderButton("Dex", 3, 44, function()
-			AI.LoadDex()
-		end)
-		HeaderButton("Cari Dex", 4, 64, function()
-			AI.PickDex()
-		end)
-		HeaderButton("Konteks", 5, 62, function()
+		HeaderButton("Konteks", 1, 62, function()
 			AI.ShowPreview()
 		end)
-		HeaderButton("Bersihkan", 6, 66, function()
+		HeaderButton("Bersihkan", 2, 66, function()
 			AI.ClearChat()
 		end)
-		HeaderButton("Setelan", 7, 58, function()
+		HeaderButton("Setelan", 3, 58, function()
 			AI.ToggleSettings()
 		end)
-		HeaderButton("⤢", 8, 26, function()
-			AI.SetFullscreen(not AI.Config.Fullscreen)
-		end)
-		HeaderButton("✕", 9, 26, function()
+		HeaderButton("✕", 4, 26, function()
 			AI.Close()
 		end)
 
 		local ChatArea = New("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.new(0, 0, 0, 34),
-			Size = UDim2.new(1, 0, 1, -86),
+			Size = UDim2.new(1, 0, 1, -78),
 			ZIndex = 31,
 			Parent = Panel,
 		})
@@ -28822,30 +27903,30 @@ do
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Position = UDim2.new(0, 0, 0, 0),
-			Size = UDim2.new(1, 0, 1, -40),
+			Size = UDim2.new(1, 0, 1, -34),
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
+			ScrollBarThickness = 2,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ZIndex = 31,
 			Parent = ChatArea,
 		}, {
 			New("UIPadding", {
-				PaddingLeft = UDim.new(0, 14),
-				PaddingRight = UDim.new(0, 14),
-				PaddingTop = UDim.new(0, 12),
-				PaddingBottom = UDim.new(0, 18),
+				PaddingLeft = UDim.new(0, 10),
+				PaddingRight = UDim.new(0, 10),
+				PaddingTop = UDim.new(0, 8),
+				PaddingBottom = UDim.new(0, 8),
 			}),
 			New("UIListLayout", {
-				Padding = UDim.new(0, 12),
+				Padding = UDim.new(0, 8),
 				SortOrder = Enum.SortOrder.LayoutOrder,
 			}),
 		})
 
 		local Chips = New("Frame", {
 			BackgroundTransparency = 1,
-			Position = UDim2.new(0, 10, 1, -34),
-			Size = UDim2.new(1, -20, 0, 26),
+			Position = UDim2.new(0, 8, 1, -32),
+			Size = UDim2.new(1, -16, 0, 26),
 			ZIndex = 31,
 			Parent = ChatArea,
 		}, {
@@ -28886,24 +27967,24 @@ do
 
 		Chip("Ringkas remote", 1, "Ringkas semua remote yang tertangkap, kelompokkan berdasarkan fungsi (movement, combat, inventory, UI).")
 		Chip("Di mana data nembak?", 2, "Tolong check data nembaknya di mana? Cari remote yang dipakai saat menembak dan jelaskan argumennya.")
-		Chip("Isi map", 3, "Jelaskan isi map/workspace yang kamu lihat: model penting, player, dan script utama.")
-		Chip("Buat script", 4, "Buatkan script Roblox lengkap berdasarkan data yang kamu lihat, jelaskan juga cara pakainya.")
+		Chip("Remote mencurigakan", 3, "Remote mana yang paling mencurigakan / berpotensi exploit? Jelaskan alasannya.")
+		Chip("Alur terbaru", 4, "Jelaskan alur remote pada aktivitas terakhir secara berurutan.")
 
 		local InputBar = New("Frame", {
 			BackgroundColor3 = Theme.Panel,
 			BorderSizePixel = 0,
-			Position = UDim2.new(0, 0, 1, -48),
-			Size = UDim2.new(1, 0, 0, 48),
+			Position = UDim2.new(0, 0, 1, -44),
+			Size = UDim2.new(1, 0, 0, 44),
 			ZIndex = 31,
 			Parent = Panel,
 		})
 
 		UI.InputBox = New("TextBox", {
 			BackgroundColor3 = Theme.Card,
-			Position = UDim2.fromOffset(10, 9),
-			Size = UDim2.new(1, -104, 0, 30),
+			Position = UDim2.fromOffset(8, 7),
+			Size = UDim2.new(1, -96, 0, 30),
 			Text = "",
-			PlaceholderText = "Tanya apa saja tentang data Cobalt / map… (Enter untuk kirim)",
+			PlaceholderText = "Tanya apa saja tentang data Cobalt… (Enter untuk kirim)",
 			PlaceholderColor3 = Theme.Muted,
 			TextColor3 = Theme.Text,
 			TextSize = 12,
@@ -28915,8 +27996,8 @@ do
 			Parent = InputBar,
 		}, {
 			New("UIPadding", {
-				PaddingLeft = UDim.new(0, 9),
-				PaddingRight = UDim.new(0, 9),
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
 			}),
 		})
 		Round(UI.InputBox, 6)
@@ -28924,8 +28005,8 @@ do
 		UI.SendButton = New("TextButton", {
 			AnchorPoint = Vector2.new(1, 0),
 			BackgroundColor3 = Theme.Accent,
-			Position = UDim2.new(1, -10, 0, 9),
-			Size = UDim2.fromOffset(84, 30),
+			Position = UDim2.new(1, -8, 0, 7),
+			Size = UDim2.fromOffset(80, 30),
 			Text = "Kirim",
 			TextColor3 = Color3.fromRGB(12, 12, 12),
 			TextSize = 12,
@@ -28956,26 +28037,18 @@ do
 		})
 		UI.SettingsPane = SettingsPane
 
-		local SettingsScroll = New("ScrollingFrame", {
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 1, 0),
-			CanvasSize = UDim2.new(0, 0, 0, 0),
-			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
-			BorderSizePixel = 0,
-			ZIndex = 40,
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 14),
+			PaddingTop = UDim.new(0, 12),
+			PaddingBottom = UDim.new(0, 12),
 			Parent = SettingsPane,
-		}, {
-			New("UIPadding", {
-				PaddingLeft = UDim.new(0, 14),
-				PaddingRight = UDim.new(0, 14),
-				PaddingTop = UDim.new(0, 12),
-				PaddingBottom = UDim.new(0, 14),
-			}),
-			New("UIListLayout", {
-				Padding = UDim.new(0, 8),
-				SortOrder = Enum.SortOrder.LayoutOrder,
-			}),
+		})
+
+		New("UIListLayout", {
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = SettingsPane,
 		})
 
 		local function Label(Text, Order, Height, Color, Size)
@@ -28990,7 +28063,7 @@ do
 				TextXAlignment = Enum.TextXAlignment.Left,
 				TextWrapped = true,
 				ZIndex = 41,
-				Parent = SettingsScroll,
+				Parent = SettingsPane,
 			})
 		end
 
@@ -29008,7 +28081,7 @@ do
 				TextXAlignment = Enum.TextXAlignment.Left,
 				ClearTextOnFocus = false,
 				ZIndex = 41,
-				Parent = SettingsScroll,
+				Parent = SettingsPane,
 			})
 			New("UIPadding", {
 				PaddingLeft = UDim.new(0, 8),
@@ -29028,7 +28101,7 @@ do
 			LayoutOrder = 3,
 			Size = UDim2.new(1, 0, 0, 22),
 			ZIndex = 41,
-			Parent = SettingsScroll,
+			Parent = SettingsPane,
 		}, {
 			New("UIListLayout", {
 				FillDirection = Enum.FillDirection.Horizontal,
@@ -29070,13 +28143,13 @@ do
 		local KeyBox = Field("sk-…", AI.Config.ApiKey, 5)
 		KeyBox.ClipsDescendants = true
 
-		Label("MODEL (klik daftar di bawah untuk memilih)", 6, 14)
+		Label("MODEL", 6, 14)
 		local ModelRow = New("Frame", {
 			BackgroundTransparency = 1,
 			LayoutOrder = 7,
 			Size = UDim2.new(1, 0, 0, 30),
 			ZIndex = 41,
-			Parent = SettingsScroll,
+			Parent = SettingsPane,
 		})
 		local ModelBox = New("TextBox", {
 			BackgroundColor3 = Theme.Card,
@@ -29099,16 +28172,6 @@ do
 		})
 		Round(ModelBox, 6)
 		Stroke(ModelBox, Theme.Stroke, 1)
-		UI.ModelBox = ModelBox
-
-		ModelBox.FocusLost:Connect(function()
-			local Text = tostring(ModelBox.Text or ""):gsub("%s+$", "")
-			if Text ~= "" then
-				AI.SetModel(Text)
-			else
-				ModelBox.Text = AI.Config.Model
-			end
-		end)
 
 		local FetchButton = New("TextButton", {
 			AnchorPoint = Vector2.new(1, 0),
@@ -29129,13 +28192,13 @@ do
 		UI.ModelList = New("ScrollingFrame", {
 			BackgroundColor3 = Theme.Panel,
 			LayoutOrder = 8,
-			Size = UDim2.new(1, 0, 0, 118),
+			Size = UDim2.new(1, 0, 0, 108),
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 2,
 			BorderSizePixel = 0,
 			ZIndex = 41,
-			Parent = SettingsScroll,
+			Parent = SettingsPane,
 		}, {
 			New("UIPadding", {
 				PaddingLeft = UDim.new(0, 6),
@@ -29150,13 +28213,12 @@ do
 		})
 		Round(UI.ModelList, 6)
 
-		Label("THINKING (aktif hanya kalau model & API mendukung)", 9, 14)
-		local ThinkingRow = New("Frame", {
+		local ToggleRow = New("Frame", {
 			BackgroundTransparency = 1,
-			LayoutOrder = 10,
-			Size = UDim2.new(1, 0, 0, 24),
+			LayoutOrder = 9,
+			Size = UDim2.new(1, 0, 0, 26),
 			ZIndex = 41,
-			Parent = SettingsScroll,
+			Parent = SettingsPane,
 		}, {
 			New("UIListLayout", {
 				FillDirection = Enum.FillDirection.Horizontal,
@@ -29165,67 +28227,11 @@ do
 			}),
 		})
 
-		UI.ThinkingButtons = {}
-		for Index, Level in ipairs({ "off", "low", "medium", "high" }) do
-			local Button = New("TextButton", {
-				LayoutOrder = Index,
-				BackgroundColor3 = Theme.Card,
-				Size = UDim2.fromOffset(50, 22),
-				Text = Level,
-				TextColor3 = Theme.Muted,
-				TextSize = 11,
-				Font = Enum.Font.GothamMedium,
-				AutoButtonColor = false,
-				ZIndex = 42,
-				Parent = ThinkingRow,
-			})
-			Round(Button, 5)
-			UI.ThinkingButtons[Level] = Button
-			Button.MouseButton1Click:Connect(function()
-				AI.SetThinking(Level)
-			end)
-		end
-
-		UI.ThinkingHint = Label("Cek model dulu: klik 'Muat model'. Kalau model tidak mendukung thinking, tombol di atas dinonaktifkan.", 11, 26)
-
-		local ProbeButton = New("TextButton", {
-			BackgroundColor3 = Theme.Card,
-			LayoutOrder = 12,
-			Size = UDim2.new(1, 0, 0, 24),
-			Text = "Cek dukungan thinking ke API (kirim 1 request kecil)",
-			TextColor3 = Theme.Text,
-			TextSize = 11,
-			Font = Enum.Font.GothamMedium,
-			AutoButtonColor = false,
-			ZIndex = 42,
-			Parent = SettingsScroll,
-		})
-		Round(ProbeButton, 5)
-		Hover(ProbeButton, Theme.Card, Theme.CardHover)
-		ProbeButton.MouseButton1Click:Connect(function()
-			AI.ProbeThinking()
-		end)
-
-		local ToggleRow = New("Frame", {
-			BackgroundTransparency = 1,
-			LayoutOrder = 13,
-			Size = UDim2.new(1, 0, 0, 56),
-			ZIndex = 41,
-			Parent = SettingsScroll,
-		}, {
-			New("UIGridLayout", {
-				CellSize = UDim2.fromOffset(148, 24),
-				CellPadding = UDim2.fromOffset(6, 6),
-				FillDirection = Enum.FillDirection.Horizontal,
-				SortOrder = Enum.SortOrder.LayoutOrder,
-			}),
-		})
-
 		local function Toggle(Text, Getter, Setter, Order)
 			local Button = New("TextButton", {
 				LayoutOrder = Order,
 				BackgroundColor3 = Theme.Card,
-				Size = UDim2.fromOffset(148, 24),
+				Size = UDim2.new(0, 190, 1, 0),
 				Text = Text,
 				TextColor3 = Theme.Muted,
 				TextSize = 11,
@@ -29266,34 +28272,12 @@ do
 			AI.Config.IncludeArgs = Value
 		end, 2)
 
-		Toggle("Sertakan isi map", function()
-			return AI.Config.IncludeWorld
-		end, function(Value)
-			AI.Config.IncludeWorld = Value
-		end, 3)
-
-		Toggle("Tanpa batas token", function()
-			return AI.Config.Unlimited
-		end, function(Value)
-			AI.Config.Unlimited = Value
-			AI.SetStatus(Value and "konteks unlimited" or "konteks dibatasi")
-		end, 4)
-
-		Toggle("Dex otomatis", function()
-			return AI.Config.AutoDex
-		end, function(Value)
-			AI.Config.AutoDex = Value
-			if Value then
-				AI.LoadDex()
-			end
-		end, 5)
-
 		local ActionRow = New("Frame", {
 			BackgroundTransparency = 1,
-			LayoutOrder = 14,
+			LayoutOrder = 10,
 			Size = UDim2.new(1, 0, 0, 30),
 			ZIndex = 41,
-			Parent = SettingsScroll,
+			Parent = SettingsPane,
 		}, {
 			New("UIListLayout", {
 				FillDirection = Enum.FillDirection.Horizontal,
@@ -29320,31 +28304,22 @@ do
 			return Button
 		end
 
-		Action("Simpan", 1, 84, function()
+		Action("Simpan", 1, 90, function()
 			AI.Config.BaseUrl = NormalizeBase(UrlBox.Text)
 			AI.Config.ApiKey = KeyBox.Text
-			if tostring(ModelBox.Text) ~= "" then
-				AI.Config.Model = tostring(ModelBox.Text)
-			end
-			AI.Config.ThinkingSupported = ModelSupportsThinking(AI.Config.Model)
-			if not AI.Config.ThinkingSupported then
-				AI.Config.Thinking = "off"
-			end
-			if UI.ModelChip then
-				UI.ModelChip.Text = AI.Config.Model
-			end
-			AI.RefreshThinkingUI()
+			AI.Config.Model = ModelBox.Text
 			local Ok = SaveConfig()
-			AI.SetStatus(Ok and ("setelan disimpan · " .. AI.Config.Model) or "gagal menyimpan (executor tanpa writefile)", Ok and Theme.Ok or Theme.Err)
+			AI.SetStatus(Ok and "setelan disimpan" or "gagal menyimpan (executor tanpa writefile)", Ok and Theme.Ok or Theme.Err)
 		end, true)
 
-		Action("Test koneksi", 2, 106, function()
+		Action("Test koneksi", 2, 110, function()
 			AI.Config.BaseUrl = NormalizeBase(UrlBox.Text)
 			AI.Config.ApiKey = KeyBox.Text
+			AI.Config.Model = ModelBox.Text
 			AI.TestConnection()
 		end)
 
-		Action("Kembali", 3, 78, function()
+		Action("Kembali", 3, 80, function()
 			AI.ToggleSettings(false)
 		end)
 
@@ -29366,7 +28341,7 @@ do
 
 		New("TextLabel", {
 			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(12, 8),
+			Position = UDim2.fromOffset(12, 6),
 			Size = UDim2.new(1, -120, 0, 20),
 			Text = "Konteks yang dikirim ke AI",
 			TextColor3 = Theme.Text,
@@ -29380,7 +28355,7 @@ do
 		local ClosePreview = New("TextButton", {
 			AnchorPoint = Vector2.new(1, 0),
 			BackgroundColor3 = Theme.Card,
-			Position = UDim2.new(1, -10, 0, 8),
+			Position = UDim2.new(1, -10, 0, 6),
 			Size = UDim2.fromOffset(70, 22),
 			Text = "Tutup",
 			TextColor3 = Theme.Text,
@@ -29397,8 +28372,8 @@ do
 
 		local PreviewScroll = New("ScrollingFrame", {
 			BackgroundColor3 = Theme.Panel,
-			Position = UDim2.new(0, 10, 0, 36),
-			Size = UDim2.new(1, -20, 1, -46),
+			Position = UDim2.new(0, 10, 0, 32),
+			Size = UDim2.new(1, -20, 1, -42),
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ScrollBarThickness = 3,
@@ -29431,8 +28406,15 @@ do
 			Parent = PreviewScroll,
 		})
 
+		AiButton.MouseButton1Click:Connect(function()
+			if Panel.Visible then
+				AI.Close()
+			else
+				AI.Open()
+			end
+		end)
+
 		SetupInput()
-		AI.RefreshThinkingUI()
 
 		return true
 	end
@@ -29444,75 +28426,6 @@ do
 			UI.StatusLabel.Text = Text
 			UI.StatusLabel.TextColor3 = Color or Theme.Muted
 		end
-	end
-
-	function AI.SetScale(Value)
-		Value = math.clamp(tonumber(Value) or 1, 0.6, 1.8)
-		AI.Config.UIScale = Value
-		if UI.Scale then
-			UI.Scale.Scale = Value
-		end
-		AI.SetStatus(("zoom %d%%"):format(math.floor(Value * 100 + 0.5)))
-	end
-
-	function AI.RefreshThinkingUI()
-		if not UI.ThinkingButtons then
-			return
-		end
-		local Supported = AI.Config.ThinkingSupported
-		for Level, Button in pairs(UI.ThinkingButtons) do
-			local Active = AI.Config.Thinking == Level
-			if not Supported and Level ~= "off" then
-				Button.BackgroundColor3 = Theme.Panel
-				Button.TextColor3 = Color3.fromRGB(80, 80, 80)
-				Button.Active = false
-				Button.Text = Level .. " (n/a)"
-			else
-				Button.Active = true
-				Button.Text = Level
-				Button.BackgroundColor3 = Active and Theme.Accent or Theme.Card
-				Button.TextColor3 = Active and Color3.fromRGB(12, 12, 12) or Theme.Muted
-			end
-		end
-		if UI.ThinkingHint then
-			UI.ThinkingHint.Text = Supported
-				and "Model ini mendukung thinking. Pilih level; dikirim sebagai reasoning_effort."
-				or "Model ini tidak mendukung thinking (cek lewat 'Muat model'). Hanya 'off' yang bisa dipakai."
-			UI.ThinkingHint.TextColor3 = Supported and Theme.Ok or Theme.Muted
-		end
-	end
-
-	function AI.SetThinking(Level)
-		if Level ~= "off" and not AI.Config.ThinkingSupported then
-			AI.SetStatus("model ini tidak mendukung thinking", Theme.Err)
-			return
-		end
-		AI.Config.Thinking = Level
-		AI.RefreshThinkingUI()
-		AI.SetStatus("thinking: " .. Level, Level == "off" and Theme.Muted or Theme.Ok)
-	end
-
-	function AI.SetModel(Id)
-		AI.Config.Model = Id
-		AI.Config.ThinkingSupported = ModelSupportsThinking(Id)
-		if not AI.Config.ThinkingSupported then
-			AI.Config.Thinking = "off"
-		end
-		if UI.ModelBox then
-			UI.ModelBox.Text = Id
-		end
-		if UI.ModelChip then
-			UI.ModelChip.Text = Id
-		end
-		if UI.ModelList then
-			for _, Child in ipairs(UI.ModelList:GetChildren()) do
-				if Child:IsA("TextButton") then
-					Child.TextColor3 = (Child.Text == Id) and Theme.Accent or Theme.Text
-				end
-			end
-		end
-		AI.RefreshThinkingUI()
-		AI.SetStatus("model: " .. Id .. (AI.Config.ThinkingSupported and " · thinking ok" or ""), Theme.Ok)
 	end
 
 	function AI.ClearChat()
@@ -29554,26 +28467,15 @@ do
 
 	function AI.Open()
 		if not UI.Panel then
-			local OkCall, Ok, Err = pcall(CreateUI)
-			if not OkCall then
-				warn("[Cobalt AI] CreateUI error: " .. tostring(Ok))
-				return
-			end
+			local Ok, Err = CreateUI()
 			if not Ok then
 				warn("[Cobalt AI] " .. tostring(Err))
 				return
 			end
 		end
-		if not UI.Panel then
-			return
-		end
 		UI.Panel.Visible = true
-		if UI.SettingsPane then
-			UI.SettingsPane.Visible = false
-		end
-		if UI.Preview then
-			UI.Preview.Visible = false
-		end
+		UI.SettingsPane.Visible = false
+		UI.Preview.Visible = false
 
 		if #AI.Messages == 0 and #AI.Bubbles == 0 then
 			AddBubble(
@@ -29581,14 +28483,13 @@ do
 				table.concat({
 					"## Halo, aku Cobalt AI",
 					"",
-					"Aku bisa baca **semua remote** yang tertangkap Cobalt, **isi map** (workspace, player, script), dan data Dex.",
+					"Aku bisa baca **semua remote** yang tertangkap Cobalt: nama, path, jumlah call, argumen, dan script pemanggilnya.",
 					"",
-					"- Tanya bebas: *\"tolong check data nembaknya di mana?\"*",
-					"- Minta script: *\"buatkan script auto-farm dari remote yang ada\"*",
-					"- **Drag mouse** untuk memilih teks, **klik kanan** → `Copy seleksi`.",
-					"- Tombol `A-` / `A+` untuk zoom, `Dex` untuk mengaktifkan Dex.",
+					"- Tanya bebas, misal: *\"tolong check data nembaknya di mana?\"*",
+					"- **Drag mouse** di teks untuk memilih, lalu **klik kanan** → `Copy seleksi`.",
+					"- `Ctrl+C` juga bisa setelah menyeleksi.",
 					"",
-					"Atur API key lewat **Setelan**.",
+					"Atur API key lewat tombol **Setelan** di kanan atas.",
 				}, "\n")
 			)
 		end
@@ -29657,12 +28558,11 @@ do
 				end
 
 				for Index, Id in ipairs(AI.Models) do
-					local Supports = ModelSupportsThinking(Id)
 					local Button = New("TextButton", {
 						LayoutOrder = Index,
 						BackgroundColor3 = Theme.Card,
 						Size = UDim2.new(1, 0, 0, 22),
-						Text = Supports and (Id .. "  ⚡") or Id,
+						Text = Id,
 						TextColor3 = Id == AI.Config.Model and Theme.Accent or Theme.Text,
 						TextSize = 11,
 						Font = Enum.Font.Code,
@@ -29679,7 +28579,8 @@ do
 					})
 					Hover(Button, Theme.Card, Theme.CardHover)
 					Button.MouseButton1Click:Connect(function()
-						AI.SetModel(Id)
+						AI.Config.Model = Id
+						AI.SetStatus("model: " .. Id, Theme.Ok)
 					end)
 				end
 			end
@@ -29716,78 +28617,6 @@ do
 		end)
 	end
 
-	function AI.ProbeThinking()
-		if AI.Busy then
-			return
-		end
-		local Level = (AI.Config.Thinking ~= "off") and AI.Config.Thinking or "low"
-		local Format = ThinkingFormat()
-		local Probe
-		if Format == "effort" then
-			Probe = { reasoning_effort = Level }
-		else
-			Probe = { thinking = { type = "enabled", budget_tokens = 4000 } }
-		end
-
-		AI.Busy = true
-		AI.SetStatus("cek dukungan thinking ke API…", Theme.Muted)
-
-		task.spawn(function()
-			local Base = NormalizeBase(AI.Config.BaseUrl)
-			local Body = {
-				model = AI.Config.Model,
-				max_tokens = 24,
-				messages = { { role = "user", content = "ping" } },
-			}
-			for Key, Value in pairs(Probe) do
-				Body[Key] = Value
-			end
-
-			local Encoded = JsonEncode(Body)
-			local Ok, Code, Res = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
-			AI.Busy = false
-
-			if not Ok then
-				AI.SetStatus("probe gagal: " .. tostring(Res), Theme.Err)
-				return
-			end
-
-			if Code == 200 then
-				AI.Config.ThinkingSupported = true
-				AI.SetStatus(("thinking DIDUKUNG · %s · format=%s"):format(AI.Config.Model, Format), Theme.Ok)
-			elseif Code == 400 or Code == 404 or Code == 422 then
-				local Decoded = JsonDecode(Res)
-				local Msg = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Res
-				AI.Config.ThinkingSupported = false
-				AI.Config.Thinking = "off"
-				AI.SetStatus(("thinking TIDAK didukung (HTTP %d): %s"):format(Code, tostring(Msg):sub(1, 80)), Theme.Err)
-			else
-				AI.SetStatus(("probe HTTP %d — cek key/base url"):format(Code), Theme.Err)
-			end
-			AI.RefreshThinkingUI()
-		end)
-	end
-
-	function AI.SetFullscreen(On)
-		if not UI.Panel then
-			return
-		end
-		AI.Config.Fullscreen = On and true or false
-		if AI.SyncBounds then
-			AI.SyncBounds()
-		end
-		AI.SetStatus(On and "fullscreen" or "ukuran normal", Theme.Muted)
-		AI.Rerender()
-	end
-
-	function AI.Rerender()
-		for _, Bubble in ipairs(AI.Bubbles) do
-			if Bubble.SetContent and type(Bubble.Text) == "string" and Bubble.Text ~= "" then
-				Bubble.SetContent(Bubble.Text)
-			end
-		end
-	end
-
 	function AI.Send(Text)
 		Text = tostring(Text or "")
 		Text = Text:gsub("^%s+", ""):gsub("%s+$", "")
@@ -29814,7 +28643,7 @@ do
 		AddBubble("user", Text, true)
 
 		AI.Busy = true
-		AI.SetStatus(AI.Config.Thinking ~= "off" and "AI berpikir (thinking)…" or "AI sedang berpikir…", Theme.Muted)
+		AI.SetStatus("AI sedang berpikir…", Theme.Muted)
 
 		local Placeholder = AddBubble("assistant", "*…*")
 
@@ -29825,43 +28654,21 @@ do
 				Snapshot = OkSnap and Result or ""
 			end
 
-			local ThinkingUsed = ThinkingPayload() ~= nil
-			local Formats = {}
-			if ThinkingUsed then
-				local Auto = ThinkingFormat()
-				table.insert(Formats, Auto)
-				for _, Candidate in ipairs({ "effort", "budget", "anthropic" }) do
-					if Candidate ~= Auto then
-						table.insert(Formats, Candidate)
-					end
-				end
+			local Payload = {
+				model = AI.Config.Model,
+				temperature = AI.Config.Temperature,
+				stream = false,
+				messages = {
+					{ role = "system", content = SystemPrompt(Snapshot) },
+				},
+			}
+
+			local StartIndex = math.max(1, #AI.Messages - 15)
+			for Index = StartIndex, #AI.Messages do
+				table.insert(Payload.messages, AI.Messages[Index])
 			end
 
-			local StartIndex = AI.Config.Unlimited and 1 or math.max(1, #AI.Messages - 15)
-
-			local function BuildPayload(Format)
-				local Payload = {
-					model = AI.Config.Model,
-					temperature = AI.Config.Temperature,
-					stream = false,
-					messages = {
-						{ role = "system", content = SystemPrompt(Snapshot) },
-					},
-				}
-				if Format then
-					local Extra = ThinkingPayload(AI.Config.Thinking, Format)
-					for Key, Value in pairs(Extra or {}) do
-						Payload[Key] = Value
-					end
-				end
-				for Index = StartIndex, #AI.Messages do
-					table.insert(Payload.messages, AI.Messages[Index])
-				end
-				return JsonEncode(Payload)
-			end
-
-			local Attempt = 1
-			local Encoded = BuildPayload(Formats[Attempt])
+			local Encoded = JsonEncode(Payload)
 			if not Encoded then
 				AI.Busy = false
 				if Placeholder then
@@ -29873,35 +28680,6 @@ do
 
 			local Base = NormalizeBase(AI.Config.BaseUrl)
 			local Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
-
-			-- API beda-beda soal nama field thinking: coba format lain dulu sebelum menyerah
-			while Ok and (Code == 400 or Code == 422) and Attempt < #Formats do
-				local Lower = tostring(Body):lower()
-				if not (Lower:find("reasoning", 1, true) or Lower:find("thinking", 1, true) or Lower:find("unsupported", 1, true)) then
-					break
-				end
-				Attempt = Attempt + 1
-				local NextEncoded = BuildPayload(Formats[Attempt])
-				if not NextEncoded then
-					break
-				end
-				Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), NextEncoded)
-			end
-
-			if ThinkingUsed and Code == 200 and Attempt > 1 then
-				AI.Config.ThinkingFormat = Formats[Attempt]
-				AI.SetStatus("thinking jalan dengan format " .. Formats[Attempt], Theme.Ok)
-			elseif ThinkingUsed and Code ~= 200 and Attempt == #Formats then
-				-- semua format ditolak: kirim sekali lagi tanpa thinking biar user tetap dapat jawaban
-				local Plain = BuildPayload(nil)
-				if Plain then
-					Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Plain)
-				end
-				AI.Config.ThinkingSupported = false
-				AI.Config.Thinking = "off"
-				AI.RefreshThinkingUI()
-				AI.SetStatus("API menolak thinking — dikirim tanpa thinking", Theme.Muted)
-			end
 
 			if not Placeholder then
 				AI.Busy = false
@@ -29918,20 +28696,11 @@ do
 				AI.SetStatus(("HTTP %d"):format(Code), Theme.Err)
 			else
 				local Decoded = JsonDecode(Body)
-				local Choice = Decoded and Decoded.choices and Decoded.choices[1]
-				local Message = Choice and Choice.message
-				local Content = Message and Message.content
-				local Reasoning = Message and (Message.reasoning_content or Message.reasoning)
-
-				if type(Reasoning) == "string" and #Reasoning > 0 then
-					-- prepend as collapsible-looking quote so user sees thinking
-					Content = table.concat({
-						"> **Thinking**",
-						"> " .. Reasoning:gsub("\n", "\n> "),
-						"",
-						Content or "",
-					}, "\n")
-				end
+				local Content = Decoded
+					and Decoded.choices
+					and Decoded.choices[1]
+					and Decoded.choices[1].message
+					and Decoded.choices[1].message.content
 
 				if type(Content) == "string" and #Content > 0 then
 					Placeholder.SetContent(Content, false)
@@ -29950,7 +28719,6 @@ do
 	--// ───────────────────────── Boot ───────────────────────── \\--
 
 	LoadConfig()
-	AI.Config.ThinkingSupported = ModelSupportsThinking(AI.Config.Model)
 
 	task.spawn(function()
 		local Shared
@@ -29967,33 +28735,16 @@ do
 			return
 		end
 
-		local OkCall, Ok, Err = pcall(CreateUI)
-		if not OkCall then
-			warn("[Cobalt AI] CreateUI error: " .. tostring(Ok))
-			return
-		end
+		local Ok, Err = CreateUI()
 		if not Ok then
 			warn("[Cobalt AI] " .. tostring(Err))
 			return
 		end
 
-		print("[Cobalt AI] panel siap. Tombol 'AI' di kiri atas jendela Cobalt, atau panggil getgenv().CobaltAI.Open()")
-
 		if AI.Config.ApiKey == "" then
 			AI.SetStatus("API key belum diisi — buka Setelan", Theme.Err)
 		else
 			AI.SetStatus("siap · " .. AI.Config.Model)
-		end
-
-		if AI.Config.Fullscreen then
-			AI.SetFullscreen(true)
-		end
-
-		if AI.Config.AutoDex then
-			task.spawn(function()
-				task.wait(1)
-				AI.LoadDex()
-			end)
 		end
 	end)
 end
