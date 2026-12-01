@@ -18992,58 +18992,6 @@ return function(props: {
 	ModalController: ModalController.Modal,
 	LogsPage: Types.LogsPage,
 })
-	--// [ADDED] Copy All helpers \\--
-	local function CopyAllSection(Title, Builder)
-		local Success, Result = pcall(Builder)
-		if not Success or Result == nil then
-			return "-- ===== " .. Title .. " =====\n-- (unavailable: " .. tostring(Result) .. ")"
-		end
-
-		return "-- ===== " .. Title .. " =====\n" .. tostring(Result)
-	end
-
-	local function BuildFunctionInfoText(CurrentInfo)
-		local Info = {
-			Function = typeof(CurrentInfo.Function) == "function"
-					and {
-						Name = CurrentInfo.Function and debug.info(CurrentInfo.Function, "n") or "Unknown",
-						Source = CurrentInfo.Source
-							or (CurrentInfo.Function and debug.info(CurrentInfo.Function, "s"))
-							or "Unknown",
-						Type = CurrentInfo.Function
-								and (iscclosure(CurrentInfo.Function) and "C Closure" or "Luau function")
-							or "N/A",
-						Address = tostring(CurrentInfo.Function),
-						Arguments = {
-							wax.shared.SafePack.Unpack(
-								CurrentInfo.Arguments,
-								1,
-								wax.shared.GetTableLength(CurrentInfo.Arguments)
-							),
-						},
-					}
-				or CurrentInfo.Function,
-			Script = CurrentInfo.Origin,
-			Line = CurrentInfo.Line,
-		}
-
-		if typeof(CurrentInfo.Function) == "function" and islclosure(CurrentInfo.Function) then
-			local FunctionInfo = {
-				Constants = debug.getconstants,
-				Upvalues = debug.getupvalues,
-				Protos = debug.getprotos,
-			}
-
-			for Type, Func in pairs(FunctionInfo) do
-				if Func then
-					Info.Function[Type] = Func(CurrentInfo.Function)
-				end
-			end
-		end
-
-		return "local Info = " .. LuaEncode(Info, { Prettify = true, DisableNilParentHandler = true })
-	end
-
 	local FooterButtons = {}
 
 	local function GetCurrentInfo()
@@ -19144,34 +19092,6 @@ return function(props: {
 					)
 				end,
 			},
-			{
-				Text = "Copy All Code",
-				Icon = "copy",
-				Callback = function()
-					local CurrentInfo = GetCurrentInfo()
-					if not CurrentInfo then
-						return
-					end
-
-					local Sections = {
-						CopyAllSection("Calling Code", function()
-							return CodeGen:BuildCallCode(CurrentInfo)
-						end),
-						CopyAllSection("Intercept Code", function()
-							return CodeGen:BuildHookCode(CurrentInfo)
-						end),
-						CopyAllSection("Function Info", function()
-							return BuildFunctionInfoText(CurrentInfo)
-						end),
-					}
-
-					CopyToClipboard(
-						table.concat(Sections, "\n\n"),
-						"Copied all code to clipboard",
-						"Failed to copy all code to clipboard"
-					)
-				end,
-			},
 		},
 	})
 
@@ -19248,45 +19168,6 @@ return function(props: {
 						wax.shared.Sonner.error("Failed to decompile script")
 						warn("Failed to decompile script", Result)
 					end
-				end,
-			},
-			{
-				Text = "Copy All Origin",
-				Icon = "copy",
-				Callback = function()
-					local CurrentInfo = GetCurrentInfo()
-					if not CurrentInfo then
-						return
-					end
-
-					local Sections = {
-						CopyAllSection("Remote Path", function()
-							return InstanceSerializer.Serialize(CurrentInfo.Instance, {
-								VariableName = "Event",
-								DisableNilParentHandler = false,
-							})
-						end),
-					}
-
-					if typeof(CurrentInfo.Origin) == "Instance" then
-						table.insert(Sections, CopyAllSection("Script Path", function()
-							return InstanceSerializer.Serialize(CurrentInfo.Origin)
-						end))
-
-						if typeof(decompile) == "function" then
-							table.insert(Sections, CopyAllSection("Decompiled Script", function()
-								local Decompiled, Result = pcall(decompile, CurrentInfo.Origin)
-								assert(Decompiled, Result)
-								return Result
-							end))
-						end
-					end
-
-					CopyToClipboard(
-						table.concat(Sections, "\n\n"),
-						"Copied all origin info to clipboard",
-						"Failed to copy all origin info to clipboard"
-					)
 				end,
 			},
 		},
@@ -21058,27 +20939,6 @@ return function(props: {
 			end, 14)
 			CopyFullSessionPath.Size = UDim2.new(0.5, -4, 0, 24)
 		end
-
-		LoggingSection:CreateButton("Copy All (Name + Path)", function()
-			if not wax.shared.Settings.EnableLogging.Value then
-				wax.shared.Sonner.error("File logging is not enabled")
-				return
-			end
-
-			local ActualLogFileName = wax.shared.LogFileName:gsub("Cobalt/Logs/", "")
-			local Success, Error = pcall(
-				setclipboard,
-				"File Name: " .. ActualLogFileName .. "\nFile Path: " .. wax.shared.LogFileName
-			)
-
-			if not Success then
-				warn(Error)
-				wax.shared.Sonner.error("Failed to copy session info")
-				return
-			end
-
-			wax.shared.Sonner.success("Successfully copied session name and path to clipboard")
-		end)
 
 		LoggingSection:CreateButton("Export Session as HTML", function()
 			wax.shared.Sonner.promise(function(UpdateProgress)
@@ -22876,53 +22736,6 @@ return function(props: {
 				end,
 			},
 			{
-				Text = "Copy All",
-				Icon = "copy",
-				Callback = function()
-					local CallInfo = Calls.ActiveCallInfo
-					if not CallInfo then
-						return
-					end
-
-					local function Section(Title, Builder)
-						local Success, Result = pcall(Builder)
-						if not Success or Result == nil then
-							return "-- ===== " .. Title .. " =====\n-- (unavailable: " .. tostring(Result) .. ")"
-						end
-
-						return "-- ===== " .. Title .. " =====\n" .. tostring(Result)
-					end
-
-					local CurrentTab = props.GetCurrentTab()
-					local Sections = {
-						Section("Calling Code", function()
-							return CodeGen:BuildCallCode(CallInfo)
-						end),
-						Section("Intercept Code", function()
-							return CodeGen:BuildHookCode(CallInfo, CurrentTab and CurrentTab.Name)
-						end),
-						Section("Remote Path", function()
-							return InstanceSerializer.Serialize(CallInfo.Instance, {
-								VariableName = "Event",
-								DisableNilParentHandler = false,
-							})
-						end),
-					}
-
-					if typeof(CallInfo.Origin) == "Instance" then
-						table.insert(Sections, Section("Script Path", function()
-							return InstanceSerializer.Serialize(CallInfo.Origin)
-						end))
-					end
-
-					CopyToClipboard(
-						table.concat(Sections, "\n\n"),
-						"Copied everything to clipboard",
-						"Failed to copy everything to clipboard"
-					)
-				end,
-			},
-			{
 				Text = "Create Call Filter",
 				Icon = "list-filter",
 				Callback = function()
@@ -23859,157 +23672,6 @@ return function(props: {
 				end,
 			},
 		}
-
-		--// [ADDED] Copy All (right-click on a remote, works for Outgoing + Incoming) \\--
-		--// Wrapped in pcall: if anything here fails, the original menu still works. \\--
-		--// [ADDED] Copy All (right-click on a remote, works for Outgoing + Incoming) \\--
-		pcall(function()
-			local function GetScriptPath(Origin)
-				local HasSerializer, Serializer = pcall(require, "@src/Utils/CodeGen/Serializer/Instance")
-				if HasSerializer and typeof(Serializer) == "table" and Serializer.Serialize then
-					local Success, Path = pcall(Serializer.Serialize, Origin)
-					if Success then
-						return Path
-					end
-				end
-
-				local Success, FullName = pcall(function()
-					return Origin:GetFullName()
-				end)
-				return Success and FullName or nil
-			end
-
-			-- Cari Instance script dari CallInfo (Origin, atau fallback ke env function)
-			local function ResolveOrigin(CallInfo)
-				if typeof(CallInfo.Origin) == "Instance" then
-					return CallInfo.Origin
-				end
-
-				if typeof(CallInfo.Function) == "function" then
-					local Ok, Env = pcall(getfenv, CallInfo.Function)
-					if Ok and typeof(Env) == "table" then
-						local Script = rawget(Env, "script")
-						if typeof(Script) == "Instance" then
-							return Script
-						end
-					end
-				end
-
-				return nil
-			end
-
-			local function DescribeOrigin(CallInfo)
-				local Origin = ResolveOrigin(CallInfo)
-				if Origin then
-					return GetScriptPath(Origin) or "-- (failed to get script path)"
-				end
-
-				if CallInfo.IsExecutor then return "-- (executor call)" end
-				if CallInfo.IsRakNet then return "-- (RakNet: no origin info)" end
-				if CallInfo.IsActor then return "-- (actor call: origin not bridged)" end
-				return "-- (no script origin)"
-			end
-
-			local function Header()
-				return "-- " .. tostring(Log.Instance.Name) .. " (" .. tostring(Log.Type) .. ") - " .. #Log.Calls .. " calls"
-			end
-
-			table.insert(ContextMenuOptions, {
-				Text = "Copy All Script Paths",
-				Icon = "file-search",
-				Callback = function()
-					local Done, Err = pcall(function()
-						local Total = #Log.Calls
-						if Total == 0 then
-							wax.shared.Sonner.error("No calls logged for this event")
-							return
-						end
-
-						local Lines = { Header() }
-						for Index, CallInfo in Log.Calls do
-							-- debug, hapus kalau udah ketemu masalahnya
-							print(Index, typeof(CallInfo.Origin), CallInfo.IsExecutor, CallInfo.IsRakNet, CallInfo.IsActor)
-
-							local Ok, Line = pcall(DescribeOrigin, CallInfo)
-							if not Ok then
-								Line = "-- (error: " .. tostring(Line) .. ")"
-							end
-
-							table.insert(Lines, "-- [" .. Index .. "/" .. Total .. "]\n" .. Line)
-						end
-
-						setclipboard(table.concat(Lines, "\n\n"))
-						wax.shared.Sonner.success("Copied script paths of " .. Total .. " calls to clipboard")
-					end)
-
-					if not Done then
-						wax.shared.Sonner.error("Failed to copy script paths")
-						warn("Failed to copy script paths", Err)
-					end
-				end,
-			})
-
-			if typeof(decompile) == "function" then
-				table.insert(ContextMenuOptions, {
-					Text = "Copy All Decompiled Scripts",
-					Icon = "file-text",
-					Callback = function()
-						task.spawn(function()
-							local Done, Err = pcall(function()
-								local Total = #Log.Calls
-								if Total == 0 then
-									wax.shared.Sonner.error("No calls logged for this event")
-									return
-								end
-
-								local Results = { Header() }
-								local FirstSeenAt = {}
-								for Index, CallInfo in Log.Calls do
-									local Head = "-- [" .. Index .. "/" .. Total .. "] "
-									local Origin = ResolveOrigin(CallInfo)
-
-									if not Origin then
-										table.insert(Results, Head .. DescribeOrigin(CallInfo))
-										continue
-									end
-
-									local Path = GetScriptPath(Origin)
-									if not Path then
-										table.insert(Results, Head .. "(failed to get script path)")
-										continue
-									end
-
-									if FirstSeenAt[Path] then
-										table.insert(
-											Results,
-											Head .. Path .. "\n-- (same script as call #" .. FirstSeenAt[Path] .. ", source above)"
-										)
-									else
-										FirstSeenAt[Path] = Index
-										local Success, Source = pcall(decompile, Origin)
-										table.insert(
-											Results,
-											Head
-												.. Path
-												.. "\n"
-												.. (Success and tostring(Source) or ("-- (failed to decompile: " .. tostring(Source) .. ")"))
-										)
-									end
-								end
-
-								setclipboard(table.concat(Results, "\n\n"))
-								wax.shared.Sonner.success("Copied decompiled scripts of " .. Total .. " calls to clipboard")
-							end)
-
-							if not Done then
-								wax.shared.Sonner.error("Failed to copy decompiled scripts")
-								warn("Failed to copy decompiled scripts", Err)
-							end
-						end)
-					end,
-				})
-			end
-		end)
 
 		local PluginManager = wax.shared.CobaltPluginManager
 		if PluginManager and PluginManager.Registry.UIHooks.ContextMenus.RemoteList then
@@ -26180,4 +25842,1612 @@ end
 
 for _, ScriptRef in next, ScriptsToRun do
     Defer(LoadScript, ScriptRef)
+end
+
+
+
+-- ══════════════════════════════════════════════════════════════════════════════
+--  COBALT AI ASSISTANT  v1.0  (add-on, tidak mengubah logika Cobalt)
+--  Chat AI yang bisa membaca seluruh data Cobalt: remote, call, argumen, caller.
+--  API: OpenAI-compatible (https://api.cosmosin.io/v1, https://garinc.my.id/v1, …)
+-- ══════════════════════════════════════════════════════════════════════════════
+do
+	local AI = {
+		Version = "1.0",
+		Busy = false,
+		Messages = {},
+		Models = {},
+		Config = {
+			BaseUrl = "https://api.cosmosin.io/v1",
+			ApiKey = "",
+			Model = "gpt-4o-mini",
+			Temperature = 0.3,
+			IncludeContext = true,
+			IncludeArgs = true,
+			MaxContextChars = 48000,
+		},
+	}
+	getgenv().CobaltAI = AI
+
+	local Theme = {
+		Bg = Color3.fromRGB(13, 13, 13),
+		Panel = Color3.fromRGB(17, 17, 17),
+		Card = Color3.fromRGB(26, 26, 26),
+		CardHover = Color3.fromRGB(35, 35, 35),
+		Stroke = Color3.fromRGB(40, 40, 40),
+		Text = Color3.fromRGB(232, 232, 232),
+		Muted = Color3.fromRGB(148, 148, 148),
+		Accent = Color3.fromRGB(124, 158, 255),
+		User = Color3.fromRGB(40, 52, 78),
+		Err = Color3.fromRGB(240, 96, 96),
+		Ok = Color3.fromRGB(120, 210, 150),
+	}
+
+	local ConfigPath = "CobaltAI/config.json"
+
+	--// ───────────────────────────── Helpers ───────────────────────────── \\--
+
+	local function New(Class, Props, Children)
+		local Object = Instance.new(Class)
+		local Parent
+		for Key, Value in pairs(Props or {}) do
+			if Key == "Parent" then
+				Parent = Value
+			else
+				Object[Key] = Value
+			end
+		end
+		for _, Child in ipairs(Children or {}) do
+			Child.Parent = Object
+		end
+		Object.Parent = Parent
+		return Object
+	end
+
+	local function Round(Object, Radius)
+		New("UICorner", { CornerRadius = UDim.new(0, Radius or 6), Parent = Object })
+		return Object
+	end
+
+	local function Stroke(Object, Color, Thickness)
+		New("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Color = Color or Theme.Stroke,
+			Thickness = Thickness or 1,
+			Parent = Object,
+		})
+		return Object
+	end
+
+	local function Hover(Button, Base, HoverColor)
+		Button.MouseEnter:Connect(function()
+			Button.BackgroundColor3 = HoverColor or Theme.CardHover
+		end)
+		Button.MouseLeave:Connect(function()
+			Button.BackgroundColor3 = Base or Theme.Card
+		end)
+	end
+
+	local function Services()
+		local wax = getgenv().Cobalt
+		if not wax or not wax.shared then
+			return nil, nil
+		end
+		local Http = wax.shared.HttpService
+		if not Http then
+			local Ok, Res = pcall(function()
+				return game:GetService("HttpService")
+			end)
+			Http = Ok and Res or nil
+		end
+		return wax.shared, Http
+	end
+
+	local function JsonEncode(Value)
+		local _, Http = Services()
+		if Http then
+			local Ok, Res = pcall(function()
+				return Http:JSONEncode(Value)
+			end)
+			if Ok then
+				return Res
+			end
+		end
+		return nil
+	end
+
+	local function JsonDecode(Text)
+		local _, Http = Services()
+		if Http then
+			local Ok, Res = pcall(function()
+				return Http:JSONDecode(Text)
+			end)
+			if Ok then
+				return Res
+			end
+		end
+		return nil
+	end
+
+	--// ───────────────────────────── HTTP ───────────────────────────── \\--
+
+	local function HttpRequest(Url, Method, Headers, Body)
+		local RequestFn = (syn and syn.request)
+			or (http and http.request)
+			or http_request
+			or request
+			or (fluxus and fluxus.request)
+
+		if RequestFn then
+			local Ok, Res = pcall(RequestFn, {
+				Url = Url,
+				Method = Method or "GET",
+				Headers = Headers,
+				Body = Body,
+			})
+			if Ok and type(Res) == "table" then
+				local Code = Res.StatusCode or Res.Status
+				return true, tonumber(Code) or 0, tostring(Res.Body or "")
+			end
+		end
+
+		local _, Http = Services()
+		if not Http then
+			return false, 0, "Executor tidak menyediakan request() maupun HttpService."
+		end
+
+		local Ok, Res = pcall(function()
+			return Http:RequestAsync({
+				Url = Url,
+				Method = Method or "GET",
+				Headers = Headers,
+				Body = Body,
+			})
+		end)
+		if Ok and type(Res) == "table" then
+			return true, tonumber(Res.StatusCode) or 0, tostring(Res.Body or "")
+		end
+		return false, 0, tostring(Res)
+	end
+
+	local function NormalizeBase(Url)
+		Url = tostring(Url or ""):gsub("%s+", "")
+		Url = Url:gsub("/+$", "")
+		Url = Url:gsub("/chat/completions$", "")
+		Url = Url:gsub("/models$", "")
+		return Url
+	end
+
+	local function AuthHeaders(Extra)
+		local Headers = {
+			["Content-Type"] = "application/json",
+			["Accept"] = "application/json",
+		}
+		if AI.Config.ApiKey ~= "" then
+			Headers["Authorization"] = "Bearer " .. AI.Config.ApiKey
+		end
+		for Key, Value in pairs(Extra or {}) do
+			Headers[Key] = Value
+		end
+		return Headers
+	end
+
+	--// ───────────────────────── Data dari Cobalt ───────────────────────── \\--
+
+	local function SafePath(Instance)
+		if typeof(Instance) ~= "Instance" then
+			return tostring(Instance)
+		end
+		local Ok, Res = pcall(function()
+			return Instance:GetFullName()
+		end)
+		if Ok and type(Res) == "string" then
+			return Res
+		end
+		return "?"
+	end
+
+	local function DescribeValue(Value, Depth)
+		Depth = Depth or 0
+		local Kind = typeof(Value)
+
+		if Kind == "Instance" then
+			return SafePath(Value)
+		elseif Kind == "string" then
+			local Text = Value
+			if #Text > 120 then
+				Text = Text:sub(1, 120) .. "…"
+			end
+			return '"' .. Text:gsub("\n", "\\n") .. '"'
+		elseif Kind == "number" or Kind == "boolean" then
+			return tostring(Value)
+		elseif Kind == "Vector3" or Kind == "Vector2" or Kind == "CFrame" or Kind == "UDim2" then
+			return tostring(Value)
+		elseif Kind == "EnumItem" then
+			return tostring(Value)
+		elseif Kind == "table" then
+			if Depth >= 2 then
+				return "{…}"
+			end
+			local Parts = {}
+			local Count = 0
+			for Key, Item in pairs(Value) do
+				if Key == "n" then
+					continue
+				end
+				Count = Count + 1
+				if Count > 6 then
+					table.insert(Parts, "…")
+					break
+				end
+				if type(Key) == "number" then
+					table.insert(Parts, DescribeValue(Item, Depth + 1))
+				else
+					table.insert(Parts, tostring(Key) .. "=" .. DescribeValue(Item, Depth + 1))
+				end
+			end
+			return "{" .. table.concat(Parts, ", ") .. "}"
+		end
+
+		local Ok, Res = pcall(tostring, Value)
+		return Ok and Res or Kind
+	end
+
+	local function FormatArgs(Arguments, MaxLength)
+		if type(Arguments) ~= "table" then
+			return "(" .. tostring(Arguments) .. ")"
+		end
+
+		local Count = Arguments.n or #Arguments
+		local Parts = {}
+		for Index = 1, math.min(Count, 8) do
+			table.insert(Parts, DescribeValue(Arguments[Index], 0))
+		end
+		if Count > 8 then
+			table.insert(Parts, ("…(+%d)"):format(Count - 8))
+		end
+
+		local Text = "(" .. table.concat(Parts, ", ") .. ")"
+		if #Text > (MaxLength or 220) then
+			Text = Text:sub(1, MaxLength or 220) .. "…)"
+		end
+		return Text
+	end
+
+	local function CollectRemotes()
+		local Shared = Services()
+		local Logs = Shared and Shared.Logs
+		local List = {}
+
+		if type(Logs) ~= "table" then
+			return List
+		end
+
+		for _, Direction in ipairs({ "Outgoing", "Incoming" }) do
+			local Bucket = Logs[Direction]
+			if type(Bucket) == "table" then
+				for _, Log in pairs(Bucket) do
+					if type(Log) == "table" and Log.Instance then
+						table.insert(List, { Direction = Direction, Log = Log })
+					end
+				end
+			end
+		end
+
+		table.sort(List, function(Left, Right)
+			local A = (type(Left.Log.Calls) == "table" and #Left.Log.Calls) or 0
+			local B = (type(Right.Log.Calls) == "table" and #Right.Log.Calls) or 0
+			return A > B
+		end)
+
+		return List
+	end
+
+	local function BuildSnapshot()
+		local Shared = Services()
+		local Config = AI.Config
+		local Lines = {}
+		local Size = 0
+		local Limit = Config.MaxContextChars
+
+		local function Push(Line)
+			if Size + #Line > Limit then
+				return false
+			end
+			Size = Size + #Line + 1
+			table.insert(Lines, Line)
+			return true
+		end
+
+		local StartTime = (Shared and Shared.CobaltStartTime) or tick()
+		local PlaceId = game.PlaceId
+		local JobId = game.JobId
+		local Player = Shared and Shared.LocalPlayer
+
+		Push("== COBALT SNAPSHOT ==")
+		Push(("game=%s | placeId=%s | jobId=%s"):format(tostring(game.Name), tostring(PlaceId), tostring(JobId)))
+		Push(("player=%s | executor=%s | uptime=%.1fs"):format(
+			Player and Player.Name or "?",
+			tostring(Shared and Shared.ExecutorName or "?"),
+			tick() - StartTime
+		))
+
+		local Remotes = CollectRemotes()
+		local TotalCalls = 0
+		for _, Entry in ipairs(Remotes) do
+			TotalCalls = TotalCalls + ((type(Entry.Log.Calls) == "table" and #Entry.Log.Calls) or 0)
+		end
+		Push(("remote_unik=%d | total_call=%d"):format(#Remotes, TotalCalls))
+
+		if #Remotes == 0 then
+			Push("")
+			Push("(Belum ada remote yang tercatat. Minta user melakukan aktivitas di game dulu.)")
+			return table.concat(Lines, "\n")
+		end
+
+		--// Index nama remote dulu supaya tidak ada yang tidak terlihat \\--
+		local Names = {}
+		for Index, Entry in ipairs(Remotes) do
+			if Index > 400 then
+				break
+			end
+			local Name = tostring(Entry.Log.Instance.Name)
+			table.insert(Names, ("%s%s"):format(Entry.Direction == "Outgoing" and ">" or "<", Name))
+		end
+		Push("")
+		Push("== DAFTAR NAMA REMOTE (out=> / in=<) ==")
+		Push(table.concat(Names, ", "))
+
+		--// Detail per remote \\--
+		Push("")
+		Push("== DETAIL REMOTE (urut dari paling sering dipanggil) ==")
+
+		local Shown = 0
+		for Index, Entry in ipairs(Remotes) do
+			if Index > 300 then
+				Push(("… %d remote lain tidak ditampilkan (batas konteks)"):format(#Remotes - 300))
+				break
+			end
+
+			local Log = Entry.Log
+			local Instance = Log.Instance
+			local Calls = type(Log.Calls) == "table" and Log.Calls or {}
+
+			local Header = ("[%s] %s (%s) calls=%d path=%s%s%s"):format(
+				Entry.Direction,
+				tostring(Instance.Name),
+				tostring(Instance.ClassName),
+				#Calls,
+				SafePath(Instance),
+				Log.Blocked and " BLOCKED" or "",
+				Log.Ignored and " IGNORED" or ""
+			)
+			if not Push(Header) then
+				break
+			end
+			Shown = Shown + 1
+
+			local LimitCalls = math.min(#Calls, 4)
+			for CallIndex = 1, LimitCalls do
+				local Info = Calls[CallIndex]
+				if type(Info) == "table" then
+					local Relative = (Info.CreationTime or StartTime) - StartTime
+					local Origin = Info.Origin and SafePath(Info.Origin) or "?"
+					local FunctionName = "?"
+					if typeof(Info.Function) == "function" then
+						local Ok, Res = pcall(function()
+							return debug.info(Info.Function, "n")
+						end)
+						FunctionName = Ok and tostring(Res) or "?"
+					end
+
+					local ArgsText = Config.IncludeArgs and FormatArgs(Info.Arguments) or "(argumen dimatikan)"
+					local Line = ("  #%d t=%.1fs origin=%s:%s fn=%s%s args=%s"):format(
+						CallIndex,
+						Relative,
+						Origin,
+						tostring(Info.Line or "?"),
+						FunctionName,
+						Info.IsExecutor and " [executor]" or "",
+						ArgsText
+					)
+					if not Push(Line) then
+						break
+					end
+				end
+			end
+		end
+
+		if Shown < #Remotes then
+			Push(("… total %d remote, %d ditampilkan penuh"):format(#Remotes, Shown))
+		end
+
+		--// Timeline terakhir \\--
+		Push("")
+		Push("== AKTIVITAS TERAKHIR ==")
+		local Timeline = {}
+		for _, Entry in ipairs(Remotes) do
+			local Calls = type(Entry.Log.Calls) == "table" and Entry.Log.Calls or {}
+			local FirstIndex = math.max(1, #Calls - 2)
+			for CallIndex = FirstIndex, #Calls do
+				local Info = Calls[CallIndex]
+				if type(Info) == "table" then
+					table.insert(Timeline, {
+						Time = Info.CreationTime or 0,
+						Text = ("%.1fs %s %s %s"):format(
+							(Info.CreationTime or StartTime) - StartTime,
+							Entry.Direction == "Outgoing" and "OUT" or "IN",
+							tostring(Entry.Log.Instance.Name),
+							Config.IncludeArgs and FormatArgs(Info.Arguments, 120) or ""
+						),
+					})
+				end
+			end
+		end
+		table.sort(Timeline, function(Left, Right)
+			return Left.Time > Right.Time
+		end)
+		for Index = 1, math.min(#Timeline, 40) do
+			Push("  " .. Timeline[Index].Text)
+		end
+
+		return table.concat(Lines, "\n")
+	end
+
+	AI.BuildSnapshot = BuildSnapshot
+
+	--// ───────────────────────────── Config I/O ───────────────────────────── \\--
+
+	local function SaveConfig()
+		local Ok, Json = pcall(function()
+			return JsonEncode(AI.Config)
+		end)
+		if not Ok or not Json then
+			return false
+		end
+
+		local Written = pcall(function()
+			if isfolder and makefolder and not isfolder("CobaltAI") then
+				makefolder("CobaltAI")
+			end
+			writefile(ConfigPath, Json)
+		end)
+		return Written
+	end
+
+	local function LoadConfig()
+		if not (isfile and readfile) then
+			return
+		end
+		local Ok, Content = pcall(readfile, ConfigPath)
+		if not Ok or type(Content) ~= "string" or #Content == 0 then
+			return
+		end
+		local Decoded = JsonDecode(Content)
+		if type(Decoded) == "table" then
+			for Key, Value in pairs(Decoded) do
+				if AI.Config[Key] ~= nil then
+					AI.Config[Key] = Value
+				end
+			end
+		end
+	end
+
+	AI.SaveConfig = SaveConfig
+	AI.LoadConfig = LoadConfig
+
+	AI.SaveConfig = SaveConfig
+	AI.LoadConfig = LoadConfig
+
+	--// ───────────────────────────── System prompt ───────────────────────────── \\--
+
+	local function SystemPrompt(Snapshot)
+		local Parts = {
+			'Kamu adalah "Cobalt AI", asisten analisis network traffic Roblox yang tertanam di tool Cobalt.',
+			"Kamu menerima snapshot data remote yang ditangkap Cobalt: nama remote, ClassName, path, jumlah call,",
+			"argumen call, script pemanggil (origin) dan nomor barisnya.",
+			"",
+			"Aturan menjawab:",
+			"1. Jawab dalam Bahasa Indonesia yang santai tapi teknis, ringkas, pakai poin-poin.",
+			"2. Selalu sebut bukti: nama remote persis, arah (OUT/IN), path, dan argumennya.",
+			"3. Kalau data yang ditanya tidak ada di snapshot, bilang tidak ada — jangan mengarang.",
+			"4. Kalau user bertanya 'di mana datanya nembak', cari remote yang argumennya mengandung hal terkait",
+			"   (misal posisi, target, damage, hit, weapon, gun, shoot, fire, mouse, Vector3, CFrame) dan jelaskan",
+			"   remote mana yang paling mungkin, urut dari yang paling sering dipanggil.",
+			"5. Kalau perlu kode, tulis dalam blok ```lua dan pakai path remote yang benar-benar ada di snapshot.",
+			"6. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data yang sudah tertangkap.",
+		}
+
+		if Snapshot and #Snapshot > 0 then
+			table.insert(Parts, "")
+			table.insert(Parts, "=== DATA COBALT (snapshot saat ini) ===")
+			table.insert(Parts, Snapshot)
+			table.insert(Parts, "=== AKHIR DATA ===")
+		else
+			table.insert(Parts, "")
+			table.insert(Parts, "(Snapshot kosong: belum ada remote yang tertangkap.)")
+		end
+
+		return table.concat(Parts, "\n")
+	end
+
+	--// ───────────────────────────── UI ───────────────────────────── \\--
+
+	local UI = {}
+
+	local function CreateUI()
+		local Shared = Services()
+		local ScreenGui = Shared and Shared.ScreenGui
+		if not ScreenGui then
+			return false, "Cobalt ScreenGui belum siap."
+		end
+
+		local MainFrame
+		for _, Child in ipairs(ScreenGui:GetChildren()) do
+			if Child:IsA("Frame") then
+				MainFrame = Child
+				break
+			end
+		end
+		if not MainFrame then
+			return false, "MainFrame Cobalt tidak ditemukan."
+		end
+
+		UI.MainFrame = MainFrame
+
+		--// Tombol AI di topbar \\--
+		local AiButton = New("TextButton", {
+			Name = "CobaltAIButton",
+			AnchorPoint = Vector2.new(0, 0),
+			BackgroundColor3 = Theme.Card,
+			Position = UDim2.new(0, 78, 0, 4),
+			Size = UDim2.fromOffset(38, 28),
+			Text = "AI",
+			TextColor3 = Theme.Accent,
+			TextSize = 13,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			ZIndex = 4,
+			Parent = MainFrame,
+		})
+		Round(AiButton, 5)
+		Stroke(AiButton, Theme.Stroke, 1)
+		Hover(AiButton, Theme.Card, Theme.CardHover)
+
+		--// Panel \\--
+		local Panel = New("Frame", {
+			Name = "CobaltAIPanel",
+			BackgroundColor3 = Theme.Bg,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 0, 36),
+			Size = UDim2.new(1, 0, 1, -36),
+			Visible = false,
+			ZIndex = 30,
+			ClipsDescendants = true,
+			Parent = MainFrame,
+		})
+		UI.Panel = Panel
+
+		-- Header
+		local Header = New("Frame", {
+			BackgroundColor3 = Theme.Panel,
+			BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 34),
+			ZIndex = 31,
+			Parent = Panel,
+		})
+
+		New("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.new(0, 220, 1, 0),
+			Text = "Cobalt AI",
+			TextColor3 = Theme.Text,
+			TextSize = 14,
+			Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 32,
+			Parent = Header,
+		})
+
+		UI.StatusLabel = New("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 96, 0, 0),
+			Size = UDim2.new(1, -360, 1, 0),
+			Text = "siap",
+			TextColor3 = Theme.Muted,
+			TextSize = 11,
+			Font = Enum.Font.Gotham,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 32,
+			Parent = Header,
+		})
+
+		local HeaderButtons = New("Frame", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -6, 0.5, 0),
+			Size = UDim2.fromOffset(230, 26),
+			ZIndex = 32,
+			Parent = Header,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				HorizontalAlignment = Enum.HorizontalAlignment.Right,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+				Padding = UDim.new(0, 4),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		local function HeaderButton(Text, Order, Width, Callback)
+			local Button = New("TextButton", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.fromOffset(Width, 22),
+				Text = Text,
+				TextColor3 = Theme.Text,
+				TextSize = 11,
+				Font = Enum.Font.GothamMedium,
+				AutoButtonColor = false,
+				ZIndex = 33,
+				Parent = HeaderButtons,
+			})
+			Round(Button, 4)
+			Hover(Button, Theme.Card, Theme.CardHover)
+			Button.MouseButton1Click:Connect(Callback)
+			return Button
+		end
+
+		HeaderButton("Konteks", 1, 62, function()
+			AI.ShowPreview()
+		end)
+		HeaderButton("Bersihkan", 2, 66, function()
+			AI.ClearChat()
+		end)
+		HeaderButton("Setelan", 3, 58, function()
+			AI.ToggleSettings()
+		end)
+		HeaderButton("✕", 4, 26, function()
+			AI.Close()
+		end)
+
+		-- Chat area
+		local ChatArea = New("Frame", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 0, 0, 34),
+			Size = UDim2.new(1, 0, 1, -78),
+			ZIndex = 31,
+			Parent = Panel,
+		})
+		UI.ChatArea = ChatArea
+
+		UI.MessagesFrame = New("ScrollingFrame", {
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 0, 0),
+			Size = UDim2.new(1, 0, 1, -34),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 2,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ZIndex = 31,
+			Parent = ChatArea,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 10),
+				PaddingRight = UDim.new(0, 10),
+				PaddingTop = UDim.new(0, 8),
+				PaddingBottom = UDim.new(0, 8),
+			}),
+			New("UIListLayout", {
+				Padding = UDim.new(0, 8),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		-- Quick chips
+		local Chips = New("Frame", {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0, 8, 1, -32),
+			Size = UDim2.new(1, -16, 0, 26),
+			ZIndex = 31,
+			Parent = ChatArea,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		local function Chip(Text, Order, Prompt)
+			local Button = New("TextButton", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.fromOffset(#Text * 6 + 18, 22),
+				Text = Text,
+				TextColor3 = Theme.Muted,
+				TextSize = 11,
+				Font = Enum.Font.Gotham,
+				AutoButtonColor = false,
+				ZIndex = 32,
+				Parent = Chips,
+			})
+			Round(Button, 11)
+			Button.MouseEnter:Connect(function()
+				Button.BackgroundColor3 = Theme.CardHover
+				Button.TextColor3 = Theme.Text
+			end)
+			Button.MouseLeave:Connect(function()
+				Button.BackgroundColor3 = Theme.Card
+				Button.TextColor3 = Theme.Muted
+			end)
+			Button.MouseButton1Click:Connect(function()
+				AI.Send(Prompt)
+			end)
+			return Button
+		end
+
+		Chip("Ringkas semua remote", 1, "Ringkas semua remote yang tertangkap, kelompokkan berdasarkan fungsi (movement, combat, inventory, UI).")
+		Chip("Di mana data nembak?", 2, "Tolong check data nembaknya di mana? Cari remote yang dipakai saat menembak dan jelaskan argumennya.")
+		Chip("Remote mencurigakan", 3, "Remote mana yang paling mencurigakan / berpotensi exploit? Jelaskan alasannya.")
+		Chip("Alur remote terbaru", 4, "Jelaskan alur remote pada aktivitas terakhir secara berurutan.")
+
+		-- Input bar
+		local InputBar = New("Frame", {
+			BackgroundColor3 = Theme.Panel,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 1, -44),
+			Size = UDim2.new(1, 0, 0, 44),
+			ZIndex = 31,
+			Parent = Panel,
+		})
+
+		UI.InputBox = New("TextBox", {
+			BackgroundColor3 = Theme.Card,
+			Position = UDim2.fromOffset(8, 7),
+			Size = UDim2.new(1, -96, 0, 30),
+			Text = "",
+			PlaceholderText = "Tanya apa saja tentang data Cobalt… (Enter untuk kirim)",
+			PlaceholderColor3 = Theme.Muted,
+			TextColor3 = Theme.Text,
+			TextSize = 12,
+			Font = Enum.Font.Gotham,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ClearTextOnFocus = false,
+			MultiLine = false,
+			ZIndex = 32,
+			Parent = InputBar,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+			}),
+		})
+		Round(UI.InputBox, 6)
+
+		UI.SendButton = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = Theme.Accent,
+			Position = UDim2.new(1, -8, 0, 7),
+			Size = UDim2.fromOffset(80, 30),
+			Text = "Kirim",
+			TextColor3 = Color3.fromRGB(12, 12, 12),
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			AutoButtonColor = false,
+			ZIndex = 32,
+			Parent = InputBar,
+		})
+		Round(UI.SendButton, 6)
+		UI.SendButton.MouseButton1Click:Connect(function()
+			AI.Send(UI.InputBox.Text)
+		end)
+
+		UI.InputBox.FocusLost:Connect(function(EnterPressed)
+			if EnterPressed then
+				AI.Send(UI.InputBox.Text)
+			end
+		end)
+
+		-- Settings pane
+		local SettingsPane = New("Frame", {
+			BackgroundColor3 = Theme.Bg,
+			Position = UDim2.new(0, 0, 0, 34),
+			Size = UDim2.new(1, 0, 1, -34),
+			Visible = false,
+			ZIndex = 40,
+			Parent = Panel,
+		})
+		UI.SettingsPane = SettingsPane
+
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 14),
+			PaddingRight = UDim.new(0, 14),
+			PaddingTop = UDim.new(0, 12),
+			PaddingBottom = UDim.new(0, 12),
+			Parent = SettingsPane,
+		})
+
+		New("UIListLayout", {
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = SettingsPane,
+		})
+
+		local function Label(Text, Order, Height, Color, Size)
+			return New("TextLabel", {
+				LayoutOrder = Order,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, Height or 16),
+				Text = Text,
+				TextColor3 = Color or Theme.Muted,
+				TextSize = Size or 11,
+				Font = Enum.Font.Gotham,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextWrapped = true,
+				ZIndex = 41,
+				Parent = SettingsPane,
+			})
+		end
+
+		local function Field(Placeholder, Value, Order)
+			local Box = New("TextBox", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.new(1, 0, 0, 30),
+				Text = Value or "",
+				PlaceholderText = Placeholder,
+				PlaceholderColor3 = Theme.Muted,
+				TextColor3 = Theme.Text,
+				TextSize = 12,
+				Font = Enum.Font.Code,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				ClearTextOnFocus = false,
+				ZIndex = 41,
+				Parent = SettingsPane,
+			})
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+				Parent = Box,
+			})
+			Round(Box, 6)
+			Stroke(Box, Theme.Stroke, 1)
+			return Box
+		end
+
+		Label("BASE URL (OpenAI-compatible, contoh: https://api.cosmosin.io/v1)", 1, 14)
+		local UrlBox = Field("https://api.cosmosin.io/v1", AI.Config.BaseUrl, 2)
+
+		local Presets = New("Frame", {
+			BackgroundTransparency = 1,
+			LayoutOrder = 3,
+			Size = UDim2.new(1, 0, 0, 22),
+			ZIndex = 41,
+			Parent = SettingsPane,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		for Index, Preset in ipairs({ "https://api.cosmosin.io/v1", "https://garinc.my.id/v1", "https://api.openai.com/v1" }) do
+			local Button = New("TextButton", {
+				LayoutOrder = Index,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.fromOffset(#Preset * 5 + 14, 20),
+				Text = (Preset:gsub("https://", ""):gsub("/v1", "")),
+				TextColor3 = Theme.Muted,
+				TextSize = 10,
+				Font = Enum.Font.Gotham,
+				AutoButtonColor = false,
+				ZIndex = 42,
+				Parent = Presets,
+			})
+			Round(Button, 10)
+			Button.MouseEnter:Connect(function()
+				Button.BackgroundColor3 = Theme.CardHover
+				Button.TextColor3 = Theme.Text
+			end)
+			Button.MouseLeave:Connect(function()
+				Button.BackgroundColor3 = Theme.Card
+				Button.TextColor3 = Theme.Muted
+			end)
+			Button.MouseButton1Click:Connect(function()
+				UrlBox.Text = Preset
+				AI.Config.BaseUrl = Preset
+				AI.SetStatus("base url: " .. Preset)
+			end)
+		end
+
+		Label("API KEY (disimpan lokal di CobaltAI/config.json)", 4, 14)
+		local KeyBox = Field("sk-…", AI.Config.ApiKey, 5)
+		KeyBox.ClipsDescendants = true
+
+		Label("MODEL", 6, 14)
+		local ModelRow = New("Frame", {
+			BackgroundTransparency = 1,
+			LayoutOrder = 7,
+			Size = UDim2.new(1, 0, 0, 30),
+			ZIndex = 41,
+			Parent = SettingsPane,
+		})
+		local ModelBox = New("TextBox", {
+			BackgroundColor3 = Theme.Card,
+			Size = UDim2.new(1, -86, 1, 0),
+			Text = AI.Config.Model,
+			PlaceholderText = "gpt-4o-mini",
+			PlaceholderColor3 = Theme.Muted,
+			TextColor3 = Theme.Text,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ClearTextOnFocus = false,
+			ZIndex = 42,
+			Parent = ModelRow,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+			}),
+		})
+		Round(ModelBox, 6)
+		Stroke(ModelBox, Theme.Stroke, 1)
+
+		local FetchButton = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = Theme.Card,
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(78, 30),
+			Text = "Muat model",
+			TextColor3 = Theme.Text,
+			TextSize = 11,
+			Font = Enum.Font.GothamMedium,
+			AutoButtonColor = false,
+			ZIndex = 42,
+			Parent = ModelRow,
+		})
+		Round(FetchButton, 6)
+		Hover(FetchButton, Theme.Card, Theme.CardHover)
+
+		UI.ModelList = New("ScrollingFrame", {
+			BackgroundColor3 = Theme.Panel,
+			LayoutOrder = 8,
+			Size = UDim2.new(1, 0, 0, 108),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 2,
+			BorderSizePixel = 0,
+			ZIndex = 41,
+			Parent = SettingsPane,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 6),
+				PaddingRight = UDim.new(0, 6),
+				PaddingTop = UDim.new(0, 6),
+				PaddingBottom = UDim.new(0, 6),
+			}),
+			New("UIListLayout", {
+				Padding = UDim.new(0, 3),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+		Round(UI.ModelList, 6)
+
+		-- Toggles
+		local ToggleRow = New("Frame", {
+			BackgroundTransparency = 1,
+			LayoutOrder = 9,
+			Size = UDim2.new(1, 0, 0, 26),
+			ZIndex = 41,
+			Parent = SettingsPane,
+		})
+
+		local function Toggle(Text, Getter, Setter, Order)
+			local Button = New("TextButton", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.new(0, 190, 1, 0),
+				Text = Text,
+				TextColor3 = Theme.Muted,
+				TextSize = 11,
+				Font = Enum.Font.Gotham,
+				AutoButtonColor = false,
+				ZIndex = 42,
+				Parent = ToggleRow,
+			})
+			Round(Button, 5)
+
+			local function Refresh()
+				if Getter() then
+					Button.Text = Text .. "  [ON]"
+					Button.TextColor3 = Theme.Ok
+				else
+					Button.Text = Text .. "  [OFF]"
+					Button.TextColor3 = Theme.Muted
+				end
+			end
+			Refresh()
+
+			Button.MouseButton1Click:Connect(function()
+				Setter(not Getter())
+				Refresh()
+			end)
+			return Button
+		end
+
+		local ToggleLayout = New("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = ToggleRow,
+		})
+
+		Toggle("Sertakan konteks", function()
+			return AI.Config.IncludeContext
+		end, function(Value)
+			AI.Config.IncludeContext = Value
+		end, 1)
+
+		Toggle("Sertakan argumen", function()
+			return AI.Config.IncludeArgs
+		end, function(Value)
+			AI.Config.IncludeArgs = Value
+		end, 2)
+
+		-- Actions
+		local ActionRow = New("Frame", {
+			BackgroundTransparency = 1,
+			LayoutOrder = 10,
+			Size = UDim2.new(1, 0, 0, 30),
+			ZIndex = 41,
+			Parent = SettingsPane,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		local function Action(Text, Order, Width, Callback, Accent)
+			local Button = New("TextButton", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Accent and Theme.Accent or Theme.Card,
+				Size = UDim2.fromOffset(Width, 28),
+				Text = Text,
+				TextColor3 = Accent and Color3.fromRGB(12, 12, 12) or Theme.Text,
+				TextSize = 11,
+				Font = Enum.Font.GothamBold,
+				AutoButtonColor = false,
+				ZIndex = 42,
+				Parent = ActionRow,
+			})
+			Round(Button, 6)
+			Button.MouseButton1Click:Connect(Callback)
+			return Button
+		end
+
+		Action("Simpan", 1, 90, function()
+			AI.Config.BaseUrl = NormalizeBase(UrlBox.Text)
+			AI.Config.ApiKey = KeyBox.Text
+			AI.Config.Model = ModelBox.Text
+			local Ok = SaveConfig()
+			AI.SetStatus(Ok and "setelan disimpan" or "gagal menyimpan (executor tanpa writefile)", Ok and Theme.Ok or Theme.Err)
+		end, true)
+
+		Action("Test koneksi", 2, 110, function()
+			AI.Config.BaseUrl = NormalizeBase(UrlBox.Text)
+			AI.Config.ApiKey = KeyBox.Text
+			AI.Config.Model = ModelBox.Text
+			AI.TestConnection()
+		end)
+
+		Action("Kembali", 3, 80, function()
+			AI.ToggleSettings(false)
+		end)
+
+		FetchButton.MouseButton1Click:Connect(function()
+			AI.Config.BaseUrl = NormalizeBase(UrlBox.Text)
+			AI.Config.ApiKey = KeyBox.Text
+			AI.FetchModels()
+		end)
+
+		-- Preview overlay
+		UI.Preview = New("Frame", {
+			BackgroundColor3 = Theme.Bg,
+			Position = UDim2.new(0, 0, 0, 34),
+			Size = UDim2.new(1, 0, 1, -34),
+			Visible = false,
+			ZIndex = 50,
+			Parent = Panel,
+		})
+
+		New("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(12, 6),
+			Size = UDim2.new(1, -120, 0, 20),
+			Text = "Konteks yang dikirim ke AI",
+			TextColor3 = Theme.Text,
+			TextSize = 12,
+			Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 51,
+			Parent = UI.Preview,
+		})
+
+		local ClosePreview = New("TextButton", {
+			AnchorPoint = Vector2.new(1, 0),
+			BackgroundColor3 = Theme.Card,
+			Position = UDim2.new(1, -10, 0, 6),
+			Size = UDim2.fromOffset(70, 22),
+			Text = "Tutup",
+			TextColor3 = Theme.Text,
+			TextSize = 11,
+			Font = Enum.Font.GothamMedium,
+			AutoButtonColor = false,
+			ZIndex = 51,
+			Parent = UI.Preview,
+		})
+		Round(ClosePreview, 5)
+		ClosePreview.MouseButton1Click:Connect(function()
+			UI.Preview.Visible = false
+		end)
+
+		local PreviewScroll = New("ScrollingFrame", {
+			BackgroundColor3 = Theme.Panel,
+			Position = UDim2.new(0, 10, 0, 32),
+			Size = UDim2.new(1, -20, 1, -42),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 3,
+			BorderSizePixel = 0,
+			ZIndex = 51,
+			Parent = UI.Preview,
+		})
+		Round(PreviewScroll, 6)
+		Stroke(PreviewScroll, Theme.Stroke, 1)
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+			PaddingTop = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 8),
+			Parent = PreviewScroll,
+		})
+
+		UI.PreviewText = New("TextLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Text = "",
+			TextColor3 = Theme.Text,
+			TextSize = 11,
+			Font = Enum.Font.Code,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextWrapped = true,
+			ZIndex = 52,
+			Parent = PreviewScroll,
+		})
+
+		AiButton.MouseButton1Click:Connect(function()
+			if Panel.Visible then
+				AI.Close()
+			else
+				AI.Open()
+			end
+		end)
+
+		return true
+	end
+
+	--// ───────────────────────────── Chat rendering ───────────────────────────── \\--
+
+	function AI.SetStatus(Text, Color)
+		if UI.StatusLabel then
+			UI.StatusLabel.Text = Text
+			UI.StatusLabel.TextColor3 = Color or Theme.Muted
+		end
+	end
+
+	local RowIndex = 0
+
+	local function AddBubble(Role, Content)
+		if not UI.MessagesFrame then
+			return nil
+		end
+
+		RowIndex = RowIndex + 1
+
+		local IsUser = Role == "user"
+		local IsError = Role == "error"
+
+		local Bubble = New("Frame", {
+			LayoutOrder = RowIndex,
+			BackgroundColor3 = IsUser and Theme.User or Theme.Card,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			ZIndex = 32,
+			Parent = UI.MessagesFrame,
+		})
+		Round(Bubble, 7)
+		Stroke(Bubble, IsError and Theme.Err or Theme.Stroke, 1)
+
+		New("UIPadding", {
+			PaddingLeft = UDim.new(0, 9),
+			PaddingRight = UDim.new(0, 9),
+			PaddingTop = UDim.new(0, 7),
+			PaddingBottom = UDim.new(0, 8),
+			Parent = Bubble,
+		})
+
+		New("UIListLayout", {
+			Padding = UDim.new(0, 3),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = Bubble,
+		})
+
+		New("TextLabel", {
+			LayoutOrder = 1,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 13),
+			Text = IsUser and "Kamu" or (IsError and "Error" or "Cobalt AI"),
+			TextColor3 = IsError and Theme.Err or Theme.Muted,
+			TextSize = 10,
+			Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 33,
+			Parent = Bubble,
+		})
+
+		local Body = New("TextLabel", {
+			LayoutOrder = 2,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Text = Content or "",
+			TextColor3 = IsError and Theme.Err or Theme.Text,
+			TextSize = 12,
+			Font = Enum.Font.Gotham,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			ZIndex = 33,
+			Parent = Bubble,
+		})
+
+		task.defer(function()
+			if UI.MessagesFrame then
+				local Canvas = UI.MessagesFrame.AbsoluteCanvasSize
+				UI.MessagesFrame.CanvasPosition = Vector2.new(0, math.max(0, Canvas.Y))
+			end
+		end)
+
+		return Body
+	end
+
+	AI.AddBubble = AddBubble
+
+	function AI.ClearChat()
+		AI.Messages = {}
+		RowIndex = 0
+		if UI.MessagesFrame then
+			for _, Child in ipairs(UI.MessagesFrame:GetChildren()) do
+				if Child:IsA("Frame") then
+					Child:Destroy()
+				end
+			end
+		end
+		AI.SetStatus("chat dibersihkan")
+	end
+
+	function AI.ShowPreview()
+		if not UI.Preview then
+			return
+		end
+		local Snapshot = BuildSnapshot()
+		UI.PreviewText.Text = Snapshot
+		UI.Preview.Visible = true
+		AI.SetStatus(("konteks %d karakter"):format(#Snapshot))
+	end
+
+	function AI.ToggleSettings(Force)
+		if not UI.SettingsPane then
+			return
+		end
+		local Target = Force
+		if Target == nil then
+			Target = not UI.SettingsPane.Visible
+		end
+		UI.SettingsPane.Visible = Target
+		UI.Preview.Visible = false
+	end
+
+	function AI.Open()
+		if not UI.Panel then
+			local Ok, Err = CreateUI()
+			if not Ok then
+				warn("[Cobalt AI] " .. tostring(Err))
+				return
+			end
+		end
+		UI.Panel.Visible = true
+		UI.SettingsPane.Visible = false
+		UI.Preview.Visible = false
+
+		if #AI.Messages == 0 then
+			AddBubble(
+				"assistant",
+				"Halo! Aku Cobalt AI. Aku bisa baca semua remote yang tertangkap Cobalt "
+					.. "(nama, path, jumlah call, argumen, script pemanggil).\n\n"
+					.. "Coba tanya: \"tolong check data nembaknya di mana?\" atau klik chip di bawah.\n"
+					.. "Atur API key lewat tombol Setelan."
+			)
+		end
+
+		if UI.InputBox then
+			UI.InputBox:CaptureFocus()
+		end
+	end
+
+	function AI.Close()
+		if UI.Panel then
+			UI.Panel.Visible = false
+		end
+	end
+
+	--// ───────────────────────────── API calls ───────────────────────────── \\--
+
+	function AI.FetchModels()
+		if AI.Busy then
+			return
+		end
+		AI.Busy = true
+		AI.SetStatus("memuat daftar model…", Theme.Muted)
+
+		task.spawn(function()
+			local Base = NormalizeBase(AI.Config.BaseUrl)
+			local Ok, Code, Body = HttpRequest(Base .. "/models", "GET", AuthHeaders(), nil)
+
+			if not Ok then
+				AI.Busy = false
+				AI.SetStatus("request gagal: " .. tostring(Body), Theme.Err)
+				return
+			end
+
+			if Code ~= 200 then
+				AI.Busy = false
+				AI.SetStatus(("HTTP %d saat memuat model"):format(Code), Theme.Err)
+				AddBubble("error", ("Gagal memuat model (HTTP %d).\n%s"):format(Code, tostring(Body):sub(1, 400)))
+				return
+			end
+
+			local Data = JsonDecode(Body)
+			local List = Data and Data.data or Data
+			if type(List) ~= "table" then
+				AI.Busy = false
+				AI.SetStatus("format respons model tidak dikenali", Theme.Err)
+				return
+			end
+
+			AI.Models = {}
+			for _, Item in ipairs(List) do
+				local Id = type(Item) == "table" and (Item.id or Item.name) or Item
+				if type(Id) == "string" then
+					table.insert(AI.Models, Id)
+				end
+			end
+
+			table.sort(AI.Models)
+
+			if UI.ModelList then
+				for _, Child in ipairs(UI.ModelList:GetChildren()) do
+					if Child:IsA("TextButton") then
+						Child:Destroy()
+					end
+				end
+
+				for Index, Id in ipairs(AI.Models) do
+					local Button = New("TextButton", {
+						LayoutOrder = Index,
+						BackgroundColor3 = Theme.Card,
+						Size = UDim2.new(1, 0, 0, 22),
+						Text = Id,
+						TextColor3 = Id == AI.Config.Model and Theme.Accent or Theme.Text,
+						TextSize = 11,
+						Font = Enum.Font.Code,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						AutoButtonColor = false,
+						ZIndex = 42,
+						Parent = UI.ModelList,
+					})
+					Round(Button, 4)
+					New("UIPadding", {
+						PaddingLeft = UDim.new(0, 6),
+						PaddingRight = UDim.new(0, 6),
+						Parent = Button,
+					})
+					Hover(Button, Theme.Card, Theme.CardHover)
+					Button.MouseButton1Click:Connect(function()
+						AI.Config.Model = Id
+						AI.SetStatus("model: " .. Id, Theme.Ok)
+					end)
+				end
+			end
+
+			AI.Busy = false
+			AI.SetStatus(("%d model ditemukan"):format(#AI.Models), Theme.Ok)
+		end)
+	end
+
+	function AI.TestConnection()
+		if AI.Busy then
+			return
+		end
+		AI.Busy = true
+		AI.SetStatus("test koneksi…", Theme.Muted)
+
+		task.spawn(function()
+			local Base = NormalizeBase(AI.Config.BaseUrl)
+			local Ok, Code, Body = HttpRequest(Base .. "/models", "GET", AuthHeaders(), nil)
+			AI.Busy = false
+
+			if not Ok then
+				AI.SetStatus("gagal: " .. tostring(Body), Theme.Err)
+				return
+			end
+
+			if Code == 200 then
+				AI.SetStatus("koneksi OK", Theme.Ok)
+			elseif Code == 401 or Code == 403 then
+				AI.SetStatus("API key ditolak (HTTP " .. Code .. ")", Theme.Err)
+			else
+				AI.SetStatus(("HTTP %d — cek base URL"):format(Code), Theme.Err)
+			end
+		end)
+	end
+
+	function AI.Send(Text)
+		Text = tostring(Text or "")
+		Text = Text:gsub("^%s+", ""):gsub("%s+$", "")
+
+		if Text == "" or AI.Busy then
+			return
+		end
+
+		if AI.Config.ApiKey == "" then
+			AddBubble("error", "API key belum diisi. Buka Setelan → isi API key → Simpan.")
+			AI.ToggleSettings(true)
+			return
+		end
+
+		if not UI.Panel then
+			AI.Open()
+		end
+
+		if UI.InputBox then
+			UI.InputBox.Text = ""
+		end
+
+		table.insert(AI.Messages, { role = "user", content = Text })
+		AddBubble("user", Text)
+
+		AI.Busy = true
+		AI.SetStatus("AI sedang berpikir…", Theme.Muted)
+
+		local Placeholder = AddBubble("assistant", "…")
+
+		task.spawn(function()
+			local Snapshot = ""
+			if AI.Config.IncludeContext then
+				local OkSnap, Result = pcall(BuildSnapshot)
+				Snapshot = OkSnap and Result or ""
+			end
+
+			local Payload = {
+				model = AI.Config.Model,
+				temperature = AI.Config.Temperature,
+				stream = false,
+				messages = {
+					{ role = "system", content = SystemPrompt(Snapshot) },
+				},
+			}
+
+			local StartIndex = math.max(1, #AI.Messages - 15)
+			for Index = StartIndex, #AI.Messages do
+				table.insert(Payload.messages, AI.Messages[Index])
+			end
+
+			local Encoded = JsonEncode(Payload)
+			if not Encoded then
+				AI.Busy = false
+				if Placeholder then
+					Placeholder.Text = "Gagal encode JSON (HttpService tidak tersedia)."
+				end
+				AI.SetStatus("encode gagal", Theme.Err)
+				return
+			end
+
+			local Base = NormalizeBase(AI.Config.BaseUrl)
+			local Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
+
+			if Placeholder then
+				if not Ok then
+					Placeholder.Text = "Request gagal: " .. tostring(Body)
+					Placeholder.TextColor3 = Theme.Err
+					AI.SetStatus("request gagal", Theme.Err)
+				elseif Code ~= 200 then
+					local Decoded = JsonDecode(Body)
+					local Message = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Body
+					Placeholder.Text = ("HTTP %d\n%s"):format(Code, tostring(Message):sub(1, 600))
+					Placeholder.TextColor3 = Theme.Err
+					AI.SetStatus(("HTTP %d"):format(Code), Theme.Err)
+				else
+					local Decoded = JsonDecode(Body)
+					local Content = Decoded
+						and Decoded.choices
+						and Decoded.choices[1]
+						and Decoded.choices[1].message
+						and Decoded.choices[1].message.content
+
+					if type(Content) == "string" and #Content > 0 then
+						Placeholder.Text = Content
+						Placeholder.TextColor3 = Theme.Text
+						table.insert(AI.Messages, { role = "assistant", content = Content })
+						AI.SetStatus(("balasan diterima (%d karakter)"):format(#Content), Theme.Ok)
+					else
+						Placeholder.Text = "Respons tidak berisi pesan.\n" .. tostring(Body):sub(1, 400)
+						Placeholder.TextColor3 = Theme.Err
+						AI.SetStatus("respons kosong", Theme.Err)
+					end
+				end
+			end
+
+			AI.Busy = false
+
+			if UI.MessagesFrame then
+				task.defer(function()
+					local Canvas = UI.MessagesFrame.AbsoluteCanvasSize
+					UI.MessagesFrame.CanvasPosition = Vector2.new(0, math.max(0, Canvas.Y))
+				end)
+			end
+		end)
+	end
+
+	--// ───────────────────────────── Boot ───────────────────────────── \\--
+
+	LoadConfig()
+
+	task.spawn(function()
+		local Shared
+		for _ = 1, 900 do
+			Shared = Services()
+			if Shared and Shared.ScreenGui then
+				break
+			end
+			task.wait(0.1)
+		end
+
+		if not Shared or not Shared.ScreenGui then
+			warn("[Cobalt AI] Cobalt tidak terdeteksi, modul AI tidak dipasang.")
+			return
+		end
+
+		local Ok, Err = CreateUI()
+		if not Ok then
+			warn("[Cobalt AI] " .. tostring(Err))
+			return
+		end
+
+		if AI.Config.ApiKey == "" then
+			AI.SetStatus("API key belum diisi — buka Setelan", Theme.Err)
+		else
+			AI.SetStatus("siap · " .. AI.Config.Model)
+		end
+	end)
 end
