@@ -28578,6 +28578,14 @@ do
 			if Ok then
 				for _, Kid in ipairs(Kids) do
 					Set[Kid] = true
+					local OkSub, Sub = pcall(function()
+						return Kid:GetChildren()
+					end)
+					if OkSub and #Sub < 200 then
+						for _, Grand in ipairs(Sub) do
+							Set[Grand] = true
+						end
+					end
 				end
 			end
 		end
@@ -28667,8 +28675,24 @@ do
 			-- Dex biasanya menjalankan loop sendiri dan tidak pernah "selesai":
 			-- jalankan di thread terpisah, tunggu error awal maksimal 8 detik.
 			local Before = GuiSnapshot()
+
+			-- Tangkap error/warning yang dicetak Dex ke output (Dex sering gagal diam-diam lewat warn/print)
+			local Logs = {}
+			local LogConn
+			pcall(function()
+				LogConn = game:GetService("LogService").MessageOut:Connect(function(Text, Kind)
+					if (Kind == Enum.MessageType.MessageError or Kind == Enum.MessageType.MessageWarning) and #Logs < 12 then
+						table.insert(Logs, tostring(Text):sub(1, 220))
+					end
+				end)
+			end)
+
 			local State = { Done = false, Ok = true, Err = nil }
 			task.spawn(function()
+				-- Dex butuh identity tinggi (CoreGui, dll). Thread dari event UI Cobalt bisa beridentity rendah.
+				if setthreadidentity then
+					pcall(setthreadidentity, 8)
+				end
 				local OkRun, RunErr = pcall(Fn)
 				State.Done, State.Ok, State.Err = true, OkRun, RunErr
 			end)
@@ -28680,6 +28704,9 @@ do
 			end
 
 			if State.Done and not State.Ok then
+				if LogConn then
+					LogConn:Disconnect()
+				end
 				DexFail("Dex error saat dijalankan", State.Err)
 				return
 			end
@@ -28688,20 +28715,48 @@ do
 			AI.Config.DexSource = TrimText(Input)
 			SaveConfig()
 
-			-- Cari GUI baru yang dibuat Dex (CoreGui / gethui / PlayerGui), nyalakan, dan laporkan
-			task.wait(0.5)
-			local After = GuiSnapshot()
+			-- Cari GUI baru yang dibuat Dex (sampai 6 detik), nyalakan, dan laporkan
 			AI.DexGuis = {}
-			for Gui in pairs(After) do
-				if not Before[Gui] then
-					table.insert(AI.DexGuis, Gui)
+			for _ = 1, 12 do
+				task.wait(0.5)
+				local After = GuiSnapshot()
+				AI.DexGuis = {}
+				for Gui in pairs(After) do
+					if not Before[Gui] then
+						table.insert(AI.DexGuis, Gui)
+					end
 				end
+				if #AI.DexGuis > 0 then
+					break
+				end
+			end
+			if LogConn then
+				LogConn:Disconnect()
 			end
 			local Names = ShowDexGuis()
 			if #Names > 0 then
 				AI.SetStatus("Dex aktif · GUI: " .. table.concat(Names, ", "):sub(1, 70) .. " (cari ikon/tombol Dex di layar)", Theme.Ok)
 			else
-				AI.SetStatus("Dex jalan tapi TIDAK ada GUI baru terdeteksi (Dex ini mungkin butuh keybind / error diam-diam)", Theme.Err)
+				AI.SetStatus("Dex jalan tapi TIDAK ada GUI baru terdeteksi — detail di chat", Theme.Err)
+				local Lines = {
+					"**Dex dijalankan, tapi tidak ada GUI baru.**",
+					"",
+					"Kemungkinan:",
+					"- Dex yang sama **sudah jalan** (mis. dari Delta): Dex++ biasanya menolak jalan dua kali. Tutup/rejoin dulu, lalu muat dari sini saja.",
+					"- Dex butuh fungsi executor yang tidak tersedia di thread Cobalt (lihat log di bawah).",
+					"- Link bukan Dex asli / loader yang hanya memicu GUI lewat keybind.",
+				}
+				if #Logs > 0 then
+					table.insert(Lines, "")
+					table.insert(Lines, "Log error/warning saat Dex jalan:")
+					table.insert(Lines, "```")
+					table.insert(Lines, table.concat(Logs, "\n"))
+					table.insert(Lines, "```")
+				else
+					table.insert(Lines, "")
+					table.insert(Lines, "(tidak ada error/warning tercatat di output)")
+				end
+				AI.AddBubble("error", table.concat(Lines, "\n"))
 			end
 		end)
 
