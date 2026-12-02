@@ -25885,6 +25885,8 @@ do
 			AutoDex = false,
 			DexUrl = "",
 			DexPath = "",
+			DexSource = "",
+			DexMaxChars = 200000,
 		},
 	}
 	getgenv().CobaltAI = AI
@@ -26505,6 +26507,142 @@ do
 		end
 	end
 
+	--// ───────────── Isi Dex: seluruh pohon DataModel (yang tampil di Dex Explorer) ───────────── \\--
+
+	local function BuildDexTree(Push)
+		local MaxChars = tonumber(AI.Config.DexMaxChars) or 200000
+		if MaxChars <= 0 then
+			MaxChars = math.huge
+		end
+		local Used, Nodes, Truncated = 0, 0, false
+
+		local function Emit(Line)
+			if Truncated then
+				return false
+			end
+			if Used + #Line + 1 > MaxChars then
+				Truncated = true
+				return false
+			end
+			if Push(Line) == false then
+				Truncated = true
+				return false
+			end
+			Used = Used + #Line + 1
+			return true
+		end
+
+		local function Describe(Inst)
+			local Ok, Text = pcall(function()
+				if Inst:IsA("ValueBase") then
+					return " = " .. tostring(Inst.Value):sub(1, 60)
+				end
+				return ""
+			end)
+			return Ok and Text or ""
+		end
+
+		local Walk
+		Walk = function(Inst, Depth, Cap)
+			if Truncated then
+				return
+			end
+			if Depth > 40 then
+				Emit(string.rep("  ", Depth) .. "… (terlalu dalam)")
+				return
+			end
+
+			local OkKids, Kids = pcall(function()
+				return Inst:GetChildren()
+			end)
+			if not OkKids or type(Kids) ~= "table" then
+				return
+			end
+
+			local Records = {}
+			for _, Child in ipairs(Kids) do
+				local OkInfo, Name, Class = pcall(function()
+					return tostring(Child.Name), tostring(Child.ClassName)
+				end)
+				if OkInfo then
+					table.insert(Records, { Inst = Child, Name = Name, Class = Class })
+				end
+			end
+			table.sort(Records, function(A, B)
+				if A.Name ~= B.Name then
+					return A.Name:lower() < B.Name:lower()
+				end
+				return A.Class < B.Class
+			end)
+
+			local Indent = string.rep("  ", Depth)
+			local Index = 1
+			while Index <= #Records and not Truncated do
+				local Rec = Records[Index]
+				local Last = Index
+				while Last < #Records and Records[Last + 1].Name == Rec.Name and Records[Last + 1].Class == Rec.Class do
+					Last = Last + 1
+				end
+				local Group = Last - Index + 1
+
+				Nodes = Nodes + 1
+				if Nodes % 1500 == 0 then
+					task.wait()
+				end
+
+				local OkCount, ChildCount = pcall(function()
+					return #Rec.Inst:GetChildren()
+				end)
+				ChildCount = OkCount and ChildCount or 0
+
+				local Line = Indent .. Rec.Name .. " [" .. Rec.Class .. "]" .. Describe(Rec.Inst)
+				local Recurse = ChildCount > 0 and (not Cap or Depth < Cap)
+
+				if Group >= 4 or (Group > 1 and ChildCount == 0) then
+					Line = Line .. (" x%d"):format(Group)
+					if ChildCount > 0 then
+						Line = Line .. " (hanya yang pertama diperinci)"
+					end
+					Emit(Line)
+					if Recurse then
+						Walk(Rec.Inst, Depth + 1, Cap)
+					end
+					Index = Last + 1
+				else
+					Emit(Line)
+					if Recurse then
+						Walk(Rec.Inst, Depth + 1, Cap)
+					end
+					Index = Index + 1
+				end
+			end
+		end
+
+		local Svc = ServiceList()
+		local Names = {}
+		for Name in pairs(Svc) do
+			table.insert(Names, Name)
+		end
+		table.sort(Names)
+
+		Emit("(format: Nama [ClassName]; indentasi = anak; xN = N saudara identik)")
+		for _, Name in ipairs(Names) do
+			local Service = Svc[Name]
+			local OkClass, Class = pcall(function()
+				return tostring(Service.ClassName)
+			end)
+			if not Emit(Name .. " [" .. (OkClass and Class or "?") .. "]") then
+				break
+			end
+			-- CoreGui isinya internal Roblox + GUI Cobalt/Dex sendiri: cukup satu tingkat
+			Walk(Service, 1, Name == "CoreGui" and 1 or nil)
+		end
+
+		if Truncated then
+			Push(("… pohon dipotong di batas %d karakter (naikkan DexMaxChars di CobaltAI/config.json bila perlu)"):format(MaxChars))
+		end
+		Push(("(selesai: ~%d node dicatat)"):format(Nodes))
+	end
 	local function BuildSnapshot()
 		local Shared = Services()
 		local Config = AI.Config
@@ -26652,6 +26790,15 @@ do
 			local Ok = pcall(BuildWorldSnapshot, Push)
 			if not Ok then
 				Push("(gagal membaca workspace)")
+			end
+		end
+
+		if Config.IncludeDex then
+			Push("")
+			Push(("== ISI DEX: SELURUH DATAMODEL SAAT INI%s =="):format(AI.DexLoaded and " (Dex aktif)" or ""))
+			local OkDex, DexErr = pcall(BuildDexTree, Push)
+			if not OkDex then
+				Push("(gagal membaca pohon Dex: " .. tostring(DexErr) .. ")")
 			end
 		end
 
@@ -28130,14 +28277,47 @@ do
 
 	--// ───────────────────────── Thinking support ───────────────────────── \\--
 
-	local ThinkingModels = {
-		"thinking", "reason", "reasoning", "o1", "o3", "o4", "deepseek-r",
-		"qwq", "magistral", "glm-z", "phi-4-reasoning", "sonnet-4-thinking",
+	local ReasoningHints = {
+		"thinking", "reason", "o1", "o3", "o4", "r1", "qwq", "magistral", "glm", "deepseek",
+		"kimi", "gemini", "claude", "gpt-5", "gpt-6", "grok", "qwen3", "sonnet", "opus", "haiku",
 	}
 
-	local function ModelSupportsThinking(Id)
+	-- DULU: thinking dikunci kalau NAMA model mengandung kata tertentu, jadi model seperti
+	-- claude-haiku-5.5 / glm-5.3-flash / gemini-3.8-flash dianggap "tidak mendukung" dan dipaksa off.
+	-- SEKARANG: semua model boleh dicoba. Kalau API menolak, ada fallback + pesan alasannya.
+	local function ModelSupportsThinking()
+		return true
+	end
+
+	AI.ModelSupportsThinking = ModelSupportsThinking
+	AI.ThinkingRejected = {}
+	AI.WorkingFormat = {}
+	AI.ModelMeta = {}
+
+	-- Hanya untuk label "(thinking)" di daftar model: baca metadata API kalau ada, kalau tidak tebak dari nama.
+	local function ItemLooksReasoning(Id, Item)
+		if type(Item) == "table" then
+			for _, Key in ipairs({ "reasoning", "supports_reasoning", "thinking", "supports_thinking", "reasoning_effort" }) do
+				if Item[Key] == true then
+					return true
+				end
+			end
+			for _, Key in ipairs({ "capabilities", "features", "tags", "supported_parameters" }) do
+				local Caps = Item[Key]
+				if type(Caps) == "table" then
+					for K, V in pairs(Caps) do
+						local Text = (tostring(K) .. " " .. tostring(V)):lower()
+						if Text:find("reason", 1, true) or Text:find("thinking", 1, true) then
+							if V ~= false then
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
 		local Lower = tostring(Id or ""):lower()
-		for _, Pattern in ipairs(ThinkingModels) do
+		for _, Pattern in ipairs(ReasoningHints) do
 			if Lower:find(Pattern, 1, true) then
 				return true
 			end
@@ -28145,19 +28325,30 @@ do
 		return false
 	end
 
-	AI.ModelSupportsThinking = ModelSupportsThinking
+	local FormatOrder = { "effort", "object", "budget" }
+
+	local function NormalizeFormat(Mode)
+		Mode = tostring(Mode or "auto"):lower()
+		if Mode == "anthropic" then
+			Mode = "budget"
+		end
+		if Mode == "effort" or Mode == "object" or Mode == "budget" then
+			return Mode
+		end
+		return "auto"
+	end
 
 	local function ThinkingFormat()
-		local Mode = tostring(AI.Config.ThinkingFormat or "auto"):lower()
+		local Mode = NormalizeFormat(AI.Config.ThinkingFormat)
 		if Mode ~= "auto" then
 			return Mode
 		end
-		local Model = tostring(AI.Config.Model or ""):lower()
-		local Base = tostring(AI.Config.BaseUrl or ""):lower()
-		if Base:find("anthropic", 1, true) or Model:find("claude", 1, true) then
-			return "anthropic"
+		local Known = AI.WorkingFormat[AI.Config.Model]
+		if Known then
+			return Known
 		end
-		if Model:find("deepseek", 1, true) or Model:find("qwq", 1, true) or Model:find("glm", 1, true) or Model:find("kimi", 1, true) then
+		local Base = tostring(AI.Config.BaseUrl or ""):lower()
+		if Base:find("anthropic", 1, true) then
 			return "budget"
 		end
 		return "effort"
@@ -28165,164 +28356,241 @@ do
 
 	local function ThinkingPayload(Level, Format)
 		Level = Level or AI.Config.Thinking
-		if Level == "off" or not AI.Config.ThinkingSupported then
+		if Level == nil or Level == "off" then
 			return nil
 		end
-		Format = Format or ThinkingFormat()
-		local Budget = (Level == "high" and 16000) or (Level == "medium" and 8000) or 4000
-		if Format == "anthropic" then
-			return { thinking = { type = "enabled", budget_tokens = Budget } }
+		Format = NormalizeFormat(Format)
+		if Format == "auto" then
+			Format = ThinkingFormat()
+		end
+		if Format == "object" then
+			return { reasoning = { effort = Level } }
 		elseif Format == "budget" then
-			return { thinking = { type = "enabled", budget_tokens = Budget } }
-		elseif Format == "effort" then
-			return { reasoning_effort = Level }
+			local Budget = (Level == "high" and 16000) or (Level == "medium" and 8000) or 4000
+			-- budget_tokens harus lebih kecil dari max_tokens
+			return { thinking = { type = "enabled", budget_tokens = Budget }, max_tokens = Budget + 4096 }
 		end
 		return { reasoning_effort = Level }
 	end
 
-	--// ───────────────────────── Dex embed ───────────────────────── \\--
-
-	-- Dex TIDAK di-embed ke file ini: file Cobalt harus tetap ~1 MB supaya
-	-- executor (Solara) mau meng-compile-nya. Dex dibaca dari workspace.
-	local DexPaths = {
-		"Dex.lua", "dex.lua", "DexRE.lua", "Dex (1).lua", "out.lua",
-		"CobaltAI/Dex.lua", "CobaltAI/dex.lua", "CobaltAI/out.lua",
-		"workspace/Dex.lua", "scripts/Dex.lua", "autoexec/Dex.lua",
-	}
-
-	-- File .lua/.luau lain di workspace (untuk auto-cari kalau namanya beda)
-	local function DexScanList()
-		local Out = {}
-		if not listfiles then
-			return Out
-		end
-		local Ok, All = pcall(listfiles)
-		if not Ok or type(All) ~= "table" then
-			return Out
-		end
-		for _, Entry in ipairs(All) do
-			if type(Entry) == "string" and Entry:lower():match("%.luau?$") then
-				table.insert(Out, Entry)
-			end
-			if #Out >= 120 then
-				break
+	local function ThinkingChain()
+		local First = ThinkingFormat()
+		local Chain = { First }
+		for _, Format in ipairs(FormatOrder) do
+			if Format ~= First then
+				table.insert(Chain, Format)
 			end
 		end
-		return Out
+		return Chain
 	end
 
-	local function LooksLikeDex(Text)
-		if type(Text) ~= "string" or #Text < 2000 then
-			return false
+	local function CollectText(Value)
+		if type(Value) == "string" then
+			return Value
 		end
-		local Head = Text:sub(1, 4000):lower()
-		local IsDex = Head:find("dex", 1, true) ~= nil
-		local IsExplorer = Head:find("explorer", 1, true) ~= nil
-			or Head:find("recontinued", 1, true) ~= nil
-			or Head:find("instance", 1, true) ~= nil
-		return IsDex and IsExplorer
-	end
-
-	local function ReadDexSource()
-		if not (isfile and readfile) then
-			return nil, "executor tidak punya readfile/isfile"
+		if type(Value) ~= "table" then
+			return nil
 		end
-
-		local Tried = {}
-
-		-- 0) path yang pernah dipilih manual
-		local Saved = tostring(AI.Config.DexPath or "")
-		if Saved ~= "" then
-			local OkRead, Content = pcall(readfile, Saved)
-			if OkRead and type(Content) == "string" and #Content > 2000 then
-				return Content, Saved
-			end
-			table.insert(Tried, Saved)
-		end
-
-		-- 1) nama yang sudah dikenal: langsung pakai
-		for _, Path in ipairs(DexPaths) do
-			local OkExists, Exists = pcall(isfile, Path)
-			if OkExists and Exists then
-				local OkRead, Content = pcall(readfile, Path)
-				if OkRead and type(Content) == "string" and #Content > 2000 then
-					return Content, Path
-				end
-			end
-			table.insert(Tried, Path)
-		end
-
-		-- 2) nama lain: cocokkan isi file
-		for _, Path in ipairs(DexScanList()) do
-			if not Tried[Path] then
-				local OkRead, Content = pcall(readfile, Path)
-				if OkRead and LooksLikeDex(Content) then
-					return Content, Path
+		local Parts = {}
+		for _, Item in ipairs(Value) do
+			if type(Item) == "string" then
+				table.insert(Parts, Item)
+			elseif type(Item) == "table" then
+				local Text = Item.text or Item.thinking or Item.summary or Item.content
+				if type(Text) == "string" then
+					table.insert(Parts, Text)
+				elseif type(Text) == "table" then
+					local Inner = CollectText(Text)
+					if Inner then
+						table.insert(Parts, Inner)
+					end
 				end
 			end
 		end
-
-		-- 3) URL (opsional)
-		local Url = tostring(AI.Config.DexUrl or "")
-		if Url ~= "" then
-			local OkFetch, Body = pcall(function()
-				return game:HttpGet(Url)
-			end)
-			if OkFetch and type(Body) == "string" and #Body > 2000 then
-				return Body, Url
-			end
+		if #Parts == 0 then
+			return nil
 		end
-
-		return nil, "tidak ada file Dex di workspace (dicoba: " .. table.concat(Tried, ", ") .. ")"
+		return table.concat(Parts, "\n")
 	end
 
-	-- Pilih file Dex manual (kalau auto-cari tidak menemukan)
-	function AI.PickDex()
-		local Fn = (openfiledialog or openfiledialog)
-		if not Fn then
-			AI.SetStatus("executor tidak punya openfiledialog — taruh Dex.lua di workspace", Theme.Err)
-			return false
-		end
-		local Ok, Path = pcall(Fn, { Filter = { { "Lua", { "*.lua", "*.luau", "*.txt" } } } })
-		if not Ok or type(Path) ~= "string" or Path == "" then
-			AI.SetStatus("file tidak dipilih", Theme.Muted)
-			return false
-		end
-		local OkRead, Content = pcall(readfile, Path)
-		if not OkRead or type(Content) ~= "string" or #Content < 500 then
-			AI.SetStatus("gagal baca " .. Path, Theme.Err)
-			return false
-		end
-		AI.Config.DexPath = Path
-		AI.DexLoaded = false
-		local OkLoad, Err = pcall(function()
-			local Loaded = loadstring(Content, "DexRE")
-			if not Loaded then
-				error("loadstring gagal")
+	-- Ambil jawaban + reasoning dari berbagai bentuk respons API
+	-- (reasoning_content / reasoning / reasoning_details / blok thinking / tag <think>).
+	local function ExtractReply(Decoded)
+		local Choice = Decoded and Decoded.choices and Decoded.choices[1]
+		local Message = Choice and Choice.message
+		local Answer, Reasoning
+
+		if type(Message) == "table" then
+			local Content = Message.content
+			if type(Content) == "table" then
+				local AnswerParts, ThinkParts = {}, {}
+				for _, Block in ipairs(Content) do
+					if type(Block) == "table" then
+						local Kind = tostring(Block.type or "")
+						if Kind == "thinking" or Kind == "reasoning" then
+							local Text = Block.thinking or Block.text or Block.reasoning
+							if type(Text) == "string" then
+								table.insert(ThinkParts, Text)
+							end
+						elseif type(Block.text) == "string" then
+							table.insert(AnswerParts, Block.text)
+						end
+					elseif type(Block) == "string" then
+						table.insert(AnswerParts, Block)
+					end
+				end
+				Answer = table.concat(AnswerParts, "")
+				if #ThinkParts > 0 then
+					Reasoning = table.concat(ThinkParts, "\n")
+				end
+			elseif type(Content) == "string" then
+				Answer = Content
 			end
-			return Loaded()
+
+			local Extra = CollectText(Message.reasoning_content)
+				or CollectText(Message.reasoning)
+				or CollectText(Message.reasoning_details)
+				or CollectText(Message.thinking)
+			if Extra and #Extra > 0 then
+				Reasoning = Reasoning or Extra
+			end
+		end
+
+		if type(Answer) == "string" then
+			for _, Tag in ipairs({ "think", "thinking" }) do
+				local Open, Close = "<" .. Tag .. ">", "</" .. Tag .. ">"
+				local OpenAt = Answer:find(Open, 1, true)
+				local CloseAt, CloseEnd = Answer:find(Close, 1, true)
+				if CloseAt then
+					local From = OpenAt and (OpenAt + #Open) or 1
+					local Inner = Answer:sub(From, CloseAt - 1)
+					Reasoning = Reasoning or Inner
+					local Before = OpenAt and Answer:sub(1, OpenAt - 1) or ""
+					Answer = Before .. Answer:sub(CloseEnd + 1)
+					Answer = (Answer:gsub("^%s+", ""))
+				end
+			end
+		end
+
+		if type(Reasoning) == "string" then
+			Reasoning = (Reasoning:gsub("^%s+", ""):gsub("%s+$", ""))
+		end
+
+		local Tokens
+		local Usage = Decoded and Decoded.usage
+		if type(Usage) == "table" then
+			local Details = Usage.completion_tokens_details or Usage.output_tokens_details
+			Tokens = (type(Details) == "table" and tonumber(Details.reasoning_tokens)) or tonumber(Usage.reasoning_tokens)
+		end
+
+		return Answer, Reasoning, Tokens
+	end
+	--// ───────────────────────── Dex (link raw GitHub / loadstring) ───────────────────────── \\--
+
+	-- Sistem lama (baca file Dex.lua dari workspace) diganti: user menempel link raw GitHub
+	-- atau kode loadstring(game:HttpGet('...'))(), lalu Dex diunduh dan dijalankan.
+	-- Isi Dex (seluruh pohon DataModel) tetap dikirim ke AI lewat BuildDexTree di snapshot.
+
+	local function TrimText(Text)
+		return (tostring(Text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+	end
+
+	local function NormalizeDexUrl(Url)
+		Url = TrimText(Url)
+		Url = Url:gsub("%?raw=true$", "")
+		local User, Repo, Rest = Url:match("^https?://github%.com/([^/]+)/([^/]+)/blob/(.+)$")
+		if not User then
+			User, Repo, Rest = Url:match("^https?://github%.com/([^/]+)/([^/]+)/raw/(.+)$")
+		end
+		if User then
+			return ("https://raw.githubusercontent.com/%s/%s/%s"):format(User, Repo, Rest)
+		end
+		return Url
+	end
+
+	local function FetchText(Url)
+		local OkGet, Body = pcall(function()
+			return game:HttpGet(Url)
 		end)
-		if OkLoad then
-			AI.DexLoaded = true
-			AI.DexSourcePath = Path
-			AI.SetStatus("Dex aktif dari " .. Path, Theme.Ok)
-			if UI.DexButton then
-				UI.DexButton.Text = "Dex ok"
-				UI.DexButton.TextColor3 = Theme.Ok
-			end
-			SaveConfig()
-			return true
+		if OkGet and type(Body) == "string" and #Body > 0 then
+			return Body
 		end
-		AI.SetStatus("Dex gagal: " .. tostring(Err), Theme.Err)
-		return false
+		local OkReq, Code, Res = HttpRequest(Url, "GET", {}, nil)
+		if OkReq and Code == 200 and type(Res) == "string" and #Res > 0 then
+			return Res
+		end
+		if OkReq then
+			return nil, "HTTP " .. tostring(Code)
+		end
+		return nil, tostring(OkGet and "respons kosong" or Body)
 	end
 
-	function AI.LoadDex()
-		if AI.DexLoaded then
-			AI.SetStatus("Dex sudah aktif (tombol DexRE di atas)", Theme.Ok)
-			return true
+	local function ResolveDexInput(Input)
+		Input = TrimText(Input)
+		if Input == "" then
+			return nil, "input kosong"
 		end
+		local Url = Input:match("^(https?://%S+)$")
+		if Url then
+			return "url", NormalizeDexUrl(Url)
+		end
+		return "code", Input
+	end
+
+	local function DexMarkLoaded(Where)
+		AI.DexLoaded = true
+		AI.DexLoading = false
+		AI.DexSourcePath = Where
+		if UI.DexButton then
+			UI.DexButton.Text = "Dex OK"
+			UI.DexButton.TextColor3 = Theme.Ok
+		end
+	end
+
+	local function DexFail(Title, Detail)
+		AI.DexLoading = false
+		AI.SetStatus(Title .. ": " .. tostring(Detail):sub(1, 90), Theme.Err)
+		AI.AddBubble("error", ("**%s**\n\n```\n%s\n```"):format(Title, tostring(Detail):sub(1, 600)))
+	end
+
+	function AI.ShowDexDialog()
+		if not UI.DexDialog then
+			AI.SetStatus("buka panel AI dulu", Theme.Muted)
+			return
+		end
+		if UI.SettingsPane then
+			UI.SettingsPane.Visible = false
+		end
+		if UI.Preview then
+			UI.Preview.Visible = false
+		end
+		if UI.DexInput then
+			UI.DexInput.Text = tostring(AI.Config.DexSource or "")
+		end
+		UI.DexDialog.Visible = true
+		if UI.DexInput then
+			UI.DexInput:CaptureFocus()
+		end
+	end
+
+	function AI.HideDexDialog()
+		if UI.DexDialog then
+			UI.DexDialog.Visible = false
+		end
+	end
+
+	-- Kompatibilitas: tombol/skrip lama yang memanggil AI.PickDex
+	AI.PickDex = AI.ShowDexDialog
+
+	function AI.RunDex(Input)
 		if AI.DexLoading then
+			AI.SetStatus("Dex sedang dimuat…", Theme.Muted)
+			return false
+		end
+
+		local Kind, Value = ResolveDexInput(Input)
+		if not Kind then
+			AI.SetStatus("Dex: " .. tostring(Value), Theme.Err)
 			return false
 		end
 		if not loadstring then
@@ -28331,79 +28599,71 @@ do
 		end
 
 		AI.DexLoading = true
-		AI.SetStatus("mencari Dex di workspace…", Theme.Muted)
+		AI.SetStatus(Kind == "url" and "mengunduh Dex…" or "menjalankan loadstring Dex…", Theme.Muted)
 
-		local Source, Where = ReadDexSource()
-		if not Source then
-			AI.DexLoading = false
-			AI.SetStatus("Dex tidak ditemukan: " .. tostring(Where), Theme.Err)
-			-- Diagnosa: tampilkan isi workspace yang benar-benar terbaca
-			local Listing = {}
-			if listfiles then
-				local OkAll, All = pcall(listfiles)
-				if OkAll and type(All) == "table" then
-					for Index, Entry in ipairs(All) do
-						if Index > 40 then
-							table.insert(Listing, "  …")
-							break
-						end
-						table.insert(Listing, "  " .. tostring(Entry))
-					end
+		task.spawn(function()
+			local Source, Where
+			if Kind == "url" then
+				local Body, Err = FetchText(Value)
+				if not Body then
+					DexFail("Dex gagal diunduh", tostring(Value) .. "\n" .. tostring(Err))
+					return
 				end
-			end
-			if #Listing == 0 then
-				table.insert(Listing, "  (listfiles() kosong / tidak tersedia)")
+				Source, Where = Body, Value
+			else
+				Source, Where = Value, "loadstring kustom"
 			end
 
-			AI.AddBubble(
-				"error",
-				table.concat({
-					"**Dex belum bisa dimuat.**",
-					"",
-					"Penyebab: " .. tostring(Where),
-					"",
-					"### File yang terbaca di workspace executor",
-					"```",
-					table.concat(Listing, "\n"),
-					"```",
-					"",
-					"### Cara cepat",
-					"1. Klik tombol **Cari Dex** di atas, pilih file Dex kamu (mis. out.lua).",
-					"2. Atau taruh file Dex di workspace dengan nama salah satu ini:",
-					"```",
-					table.concat(DexPaths, "\n"),
-					"```",
-				}, "\n")
-			)
-			return false
-		end
-
-		local Ok, Result = pcall(function()
-			local Fn = loadstring(Source, "DexRE")
+			local Fn, CompileErr = loadstring(Source, "DexRE")
 			if not Fn then
-				error("loadstring gagal (sumber Dex " .. #Source .. " byte)")
+				DexFail("Dex gagal di-compile", CompileErr or "loadstring mengembalikan nil")
+				return
 			end
-			return Fn()
+
+			-- Dex biasanya menjalankan loop sendiri dan tidak pernah "selesai":
+			-- jalankan di thread terpisah, tunggu error awal maksimal 8 detik.
+			local State = { Done = false, Ok = true, Err = nil }
+			task.spawn(function()
+				local OkRun, RunErr = pcall(Fn)
+				State.Done, State.Ok, State.Err = true, OkRun, RunErr
+			end)
+
+			local Waited = 0
+			while not State.Done and Waited < 8 do
+				task.wait(0.25)
+				Waited = Waited + 0.25
+			end
+
+			if State.Done and not State.Ok then
+				DexFail("Dex error saat dijalankan", State.Err)
+				return
+			end
+
+			DexMarkLoaded(Where)
+			AI.Config.DexSource = TrimText(Input)
+			SaveConfig()
+			AI.SetStatus("Dex aktif dari " .. tostring(Where), Theme.Ok)
 		end)
 
-		AI.DexLoading = false
-
-		if Ok then
-			AI.DexLoaded = true
-			AI.DexSourcePath = Where
-			AI.SetStatus("Dex aktif dari " .. tostring(Where) .. " — klik 'DexRE' di atas layar", Theme.Ok)
-			if UI.DexButton then
-				UI.DexButton.Text = "Dex OK"
-				UI.DexButton.TextColor3 = Theme.Ok
-			end
-			return true
-		end
-
-		AI.SetStatus("Dex gagal: " .. tostring(Result), Theme.Err)
-		AI.AddBubble("error", "**Dex gagal dimuat.**\n\n```\n" .. tostring(Result) .. "\n```")
-		return false
+		return true
 	end
 
+	function AI.LoadDex()
+		if AI.DexLoaded then
+			AI.SetStatus("Dex sudah aktif", Theme.Ok)
+			return true
+		end
+		if AI.DexLoading then
+			return false
+		end
+		local Saved = TrimText(AI.Config.DexSource)
+		if Saved == "" then
+			AI.SetStatus("masukkan link raw GitHub / loadstring Dex dulu", Theme.Muted)
+			AI.ShowDexDialog()
+			return false
+		end
+		return AI.RunDex(Saved)
+	end
 	--// ───────────────────────── System prompt ───────────────────────── \\--
 
 	local function SystemPrompt(Snapshot)
@@ -28429,6 +28689,9 @@ do
 			"5. Kalau user minta script, tulis script LENGKAP yang bisa langsung dijalankan, pakai path remote",
 			"   yang benar-benar ada di snapshot. Jangan pakai placeholder '...' di bagian penting.",
 			"6. Jangan pernah mengaku bisa mengirim request ke server; kamu hanya membaca data tertangkap.",
+			"7. Bagian '== ISI DEX ==' = pohon DataModel lengkap seperti di Dex Explorer (Nama [ClassName], indentasi = hierarki,",
+			"   'xN' = N saudara identik, hanya yang pertama diperinci). Pakai itu untuk menjawab soal isi map dan tulis path",
+			"   instance lengkap, mis. game.Workspace.Map.Door. Jangan mengarang instance yang tidak ada di pohon itu.",
 		}
 
 		if Snapshot and #Snapshot > 0 then
@@ -28695,7 +28958,7 @@ do
 			AI.LoadDex()
 		end)
 		HeaderButton("Cari Dex", 2, 64, function()
-			AI.PickDex()
+			AI.ShowDexDialog()
 		end)
 		HeaderButton("Konteks", 3, 62, function()
 			AI.ShowPreview()
@@ -29051,7 +29314,7 @@ do
 		})
 		Round(UI.ModelList, 6)
 
-		Label("THINKING (aktif hanya kalau model & API mendukung)", 9, 14)
+		Label("THINKING / REASONING (semua model boleh dicoba)", 9, 14)
 		local ThinkingRow = New("Frame", {
 			BackgroundTransparency = 1,
 			LayoutOrder = 10,
@@ -29087,13 +29350,47 @@ do
 			end)
 		end
 
-		UI.ThinkingHint = Label("Cek model dulu: klik 'Muat model'. Kalau model tidak mendukung thinking, tombol di atas dinonaktifkan.", 11, 26)
+		UI.ThinkingHint = Label("Pilih level thinking.", 11, 40)
 
-		local ProbeButton = New("TextButton", {
-			BackgroundColor3 = Theme.Card,
+		local FormatRow = New("Frame", {
+			BackgroundTransparency = 1,
 			LayoutOrder = 12,
 			Size = UDim2.new(1, 0, 0, 24),
-			Text = "Cek dukungan thinking ke API (kirim 1 request kecil)",
+			ZIndex = Z(41),
+			Parent = SettingsScroll,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		UI.FormatButtons = {}
+		for Index, Mode in ipairs({ "auto", "effort", "object", "budget" }) do
+			local Button = New("TextButton", {
+				LayoutOrder = Index,
+				BackgroundColor3 = Theme.Card,
+				Size = UDim2.fromOffset(86, 22),
+				Text = "format: " .. Mode,
+				TextColor3 = Theme.Muted,
+				TextSize = 10,
+				Font = Enum.Font.GothamMedium,
+				AutoButtonColor = false,
+				ZIndex = Z(42),
+				Parent = FormatRow,
+			})
+			Round(Button, 5)
+			UI.FormatButtons[Mode] = Button
+			Button.MouseButton1Click:Connect(function()
+				AI.SetThinkingFormat(Mode)
+			end)
+		end
+		local ProbeButton = New("TextButton", {
+			BackgroundColor3 = Theme.Card,
+			LayoutOrder = 13,
+			Size = UDim2.new(1, 0, 0, 24),
+			Text = "Cek thinking: uji tiap format sampai reasoning terlihat",
 			TextColor3 = Theme.Text,
 			TextSize = 11,
 			Font = Enum.Font.GothamMedium,
@@ -29109,7 +29406,7 @@ do
 
 		local ToggleRow = New("Frame", {
 			BackgroundTransparency = 1,
-			LayoutOrder = 13,
+			LayoutOrder = 14,
 			Size = UDim2.new(1, 0, 0, 56),
 			ZIndex = Z(41),
 			Parent = SettingsScroll,
@@ -29189,9 +29486,15 @@ do
 			end
 		end, 5)
 
+		Toggle("Sertakan isi Dex", function()
+			return AI.Config.IncludeDex
+		end, function(Value)
+			AI.Config.IncludeDex = Value
+		end, 6)
+
 		local ActionRow = New("Frame", {
 			BackgroundTransparency = 1,
-			LayoutOrder = 14,
+			LayoutOrder = 15,
 			Size = UDim2.new(1, 0, 0, 30),
 			ZIndex = Z(41),
 			Parent = SettingsScroll,
@@ -29227,10 +29530,7 @@ do
 			if tostring(ModelBox.Text) ~= "" then
 				AI.Config.Model = tostring(ModelBox.Text)
 			end
-			AI.Config.ThinkingSupported = ModelSupportsThinking(AI.Config.Model)
-			if not AI.Config.ThinkingSupported then
-				AI.Config.Thinking = "off"
-			end
+			AI.ThinkingRejected = {}
 			if UI.ModelChip then
 				UI.ModelChip.Text = AI.Config.Model
 			end
@@ -29332,6 +29632,136 @@ do
 			Parent = PreviewScroll,
 		})
 
+		--// Dialog Dex: tempel link raw GitHub atau loadstring
+		local DexDialog = New("ScrollingFrame", {
+			BackgroundColor3 = Theme.Bg,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0, 0, 0, 34),
+			Size = UDim2.new(1, 0, 1, -34),
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 3,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			Visible = false,
+			Active = true,
+			ZIndex = Z(60),
+			Parent = Panel,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 14),
+				PaddingRight = UDim.new(0, 14),
+				PaddingTop = UDim.new(0, 12),
+				PaddingBottom = UDim.new(0, 12),
+			}),
+			New("UIListLayout", {
+				Padding = UDim.new(0, 8),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+		UI.DexDialog = DexDialog
+
+		New("TextLabel", {
+			LayoutOrder = 1,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 18),
+			Text = "Muat Dex",
+			TextColor3 = Theme.Text,
+			TextSize = 14,
+			Font = Enum.Font.GothamBold,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = Z(61),
+			Parent = DexDialog,
+		})
+
+		New("TextLabel", {
+			LayoutOrder = 2,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 62),
+			Text = "Tempel salah satu di kotak bawah:\n- link raw GitHub, mis. https://raw.githubusercontent.com/user/repo/main/Dex.lua\n- atau kode: loadstring(game:HttpGet('URL'))()\nDex diunduh lalu dijalankan. Isi Dex (seluruh DataModel) tetap dibaca AI.",
+			TextColor3 = Theme.Muted,
+			TextSize = 11,
+			Font = Enum.Font.Gotham,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			ZIndex = Z(61),
+			Parent = DexDialog,
+		})
+
+		UI.DexInput = New("TextBox", {
+			LayoutOrder = 3,
+			BackgroundColor3 = Theme.Card,
+			Size = UDim2.new(1, 0, 0, 84),
+			Text = tostring(AI.Config.DexSource or ""),
+			PlaceholderText = "https://raw.githubusercontent.com/...   atau   loadstring(game:HttpGet('...'))()",
+			PlaceholderColor3 = Theme.Muted,
+			TextColor3 = Theme.Text,
+			TextSize = 12,
+			Font = Enum.Font.Code,
+			TextWrapped = true,
+			MultiLine = true,
+			ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			ZIndex = Z(61),
+			Parent = DexDialog,
+		}, {
+			New("UIPadding", {
+				PaddingLeft = UDim.new(0, 8),
+				PaddingRight = UDim.new(0, 8),
+				PaddingTop = UDim.new(0, 6),
+				PaddingBottom = UDim.new(0, 6),
+			}),
+		})
+		Round(UI.DexInput, 6)
+		Stroke(UI.DexInput, Theme.Stroke, 1)
+
+		local DexButtons = New("Frame", {
+			LayoutOrder = 4,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 28),
+			ZIndex = Z(61),
+			Parent = DexDialog,
+		}, {
+			New("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		})
+
+		local function DexButton(Text, Order, Width, Accent, Callback)
+			local Button = New("TextButton", {
+				LayoutOrder = Order,
+				BackgroundColor3 = Accent and Theme.Accent or Theme.Card,
+				Size = UDim2.fromOffset(Width, 28),
+				Text = Text,
+				TextColor3 = Accent and Color3.fromRGB(12, 12, 12) or Theme.Text,
+				TextSize = 11,
+				Font = Enum.Font.GothamBold,
+				AutoButtonColor = false,
+				ZIndex = Z(62),
+				Parent = DexButtons,
+			})
+			Round(Button, 6)
+			Button.MouseButton1Click:Connect(Callback)
+		end
+
+		DexButton("Muat & Jalankan", 1, 120, true, function()
+			local Text = UI.DexInput.Text
+			AI.HideDexDialog()
+			AI.DexLoaded = false
+			AI.RunDex(Text)
+		end)
+		DexButton("Hapus tersimpan", 2, 112, false, function()
+			AI.Config.DexSource = ""
+			UI.DexInput.Text = ""
+			SaveConfig()
+			AI.SetStatus("link Dex tersimpan dihapus", Theme.Muted)
+		end)
+		DexButton("Batal", 3, 64, false, function()
+			AI.HideDexDialog()
+		end)
 		SetupInput()
 		AI.RefreshThinkingUI()
 
@@ -29355,45 +29785,48 @@ do
 		if not UI.ThinkingButtons then
 			return
 		end
-		local Supported = AI.Config.ThinkingSupported
 		for Level, Button in pairs(UI.ThinkingButtons) do
 			local Active = AI.Config.Thinking == Level
-			if not Supported and Level ~= "off" then
-				Button.BackgroundColor3 = Theme.Panel
-				Button.TextColor3 = Color3.fromRGB(80, 80, 80)
-				Button.Active = false
-				Button.Text = Level .. " (n/a)"
-			else
-				Button.Active = true
-				Button.Text = Level
+			Button.Active = true
+			Button.Text = Level
+			Button.BackgroundColor3 = Active and Theme.Accent or Theme.Card
+			Button.TextColor3 = Active and Color3.fromRGB(12, 12, 12) or Theme.Muted
+		end
+		if UI.FormatButtons then
+			local Current = NormalizeFormat(AI.Config.ThinkingFormat)
+			for Mode, Button in pairs(UI.FormatButtons) do
+				local Active = Current == Mode
 				Button.BackgroundColor3 = Active and Theme.Accent or Theme.Card
 				Button.TextColor3 = Active and Color3.fromRGB(12, 12, 12) or Theme.Muted
 			end
 		end
 		if UI.ThinkingHint then
-			UI.ThinkingHint.Text = Supported
-				and "Model ini mendukung thinking. Pilih level; dikirim sebagai reasoning_effort."
-				or "Model ini tidak mendukung thinking (cek lewat 'Muat model'). Hanya 'off' yang bisa dipakai."
-			UI.ThinkingHint.TextColor3 = Supported and Theme.Ok or Theme.Muted
+			local Level = AI.Config.Thinking
+			if Level == "off" then
+				UI.ThinkingHint.Text = "Thinking mati. Pilih low / medium / high untuk mengaktifkan (semua model boleh dicoba)."
+				UI.ThinkingHint.TextColor3 = Theme.Muted
+			else
+				UI.ThinkingHint.Text = ("Thinking %s aktif. Format 'auto' mencoba effort > object > budget sampai API menerima. Klik 'Cek thinking' untuk melihat format mana yang benar-benar memunculkan reasoning."):format(Level)
+				UI.ThinkingHint.TextColor3 = Theme.Ok
+			end
 		end
 	end
-
 	function AI.SetThinking(Level)
-		if Level ~= "off" and not AI.Config.ThinkingSupported then
-			AI.SetStatus("model ini tidak mendukung thinking", Theme.Err)
-			return
-		end
 		AI.Config.Thinking = Level
+		AI.ThinkingRejected = {}
 		AI.RefreshThinkingUI()
 		AI.SetStatus("thinking: " .. Level, Level == "off" and Theme.Muted or Theme.Ok)
 	end
 
+	function AI.SetThinkingFormat(Mode)
+		AI.Config.ThinkingFormat = NormalizeFormat(Mode)
+		AI.ThinkingRejected = {}
+		AI.RefreshThinkingUI()
+		AI.SetStatus("format thinking: " .. AI.Config.ThinkingFormat, Theme.Muted)
+	end
 	function AI.SetModel(Id)
 		AI.Config.Model = Id
-		AI.Config.ThinkingSupported = ModelSupportsThinking(Id)
-		if not AI.Config.ThinkingSupported then
-			AI.Config.Thinking = "off"
-		end
+		AI.ThinkingRejected = {}
 		if UI.ModelBox then
 			UI.ModelBox.Text = Id
 		end
@@ -29408,7 +29841,7 @@ do
 			end
 		end
 		AI.RefreshThinkingUI()
-		AI.SetStatus("model: " .. Id .. (AI.Config.ThinkingSupported and " · thinking ok" or ""), Theme.Ok)
+		AI.SetStatus("model: " .. Id, Theme.Ok)
 	end
 
 	function AI.ClearChat()
@@ -29430,8 +29863,10 @@ do
 		if not UI.Preview then
 			return
 		end
+		AI.SetStatus("membaca isi Dex & konteks…", Theme.Muted)
 		local Snapshot = BuildSnapshot()
 		UI.PreviewText.Text = Snapshot
+		AI.HideDexDialog()
 		UI.Preview.Visible = true
 		AI.SetStatus(("konteks %d karakter"):format(#Snapshot))
 	end
@@ -29446,6 +29881,7 @@ do
 		end
 		UI.SettingsPane.Visible = Target
 		UI.Preview.Visible = false
+		AI.HideDexDialog()
 	end
 
 	function AI.Open()
@@ -29470,6 +29906,7 @@ do
 		if UI.Preview then
 			UI.Preview.Visible = false
 		end
+		AI.HideDexDialog()
 
 		if #AI.Messages == 0 and #AI.Bubbles == 0 then
 			AddBubble(
@@ -29482,7 +29919,8 @@ do
 					"- Tanya bebas: *\"tolong check data nembaknya di mana?\"*",
 					"- Minta script: *\"buatkan script auto-farm dari remote yang ada\"*",
 					"- **Drag mouse** untuk memilih teks, **klik kanan** -> `Copy seleksi`.",
-					"- Tombol `A-` / `A+` untuk zoom, `Dex` untuk mengaktifkan Dex.",
+					"- Tombol **Cari Dex**: tempel link raw GitHub atau `loadstring(...)`, Dex dijalankan dan isinya ikut dibaca AI.",
+					"- Perbesar jendela dengan menarik tepi/pojok jendela Cobalt.",
 					"",
 					"Atur API key lewat **Setelan**.",
 				}, "\n")
@@ -29540,6 +29978,7 @@ do
 				local Id = type(Item) == "table" and (Item.id or Item.name) or Item
 				if type(Id) == "string" then
 					table.insert(AI.Models, Id)
+					AI.ModelMeta[Id] = type(Item) == "table" and Item or nil
 				end
 			end
 
@@ -29553,7 +29992,7 @@ do
 				end
 
 				for Index, Id in ipairs(AI.Models) do
-					local Supports = ModelSupportsThinking(Id)
+					local Supports = ItemLooksReasoning(Id, AI.ModelMeta[Id])
 					local Button = New("TextButton", {
 						LayoutOrder = Index,
 						BackgroundColor3 = Theme.Card,
@@ -29617,53 +30056,77 @@ do
 			return
 		end
 		local Level = (AI.Config.Thinking ~= "off") and AI.Config.Thinking or "low"
-		local Format = ThinkingFormat()
-		local Probe
-		if Format == "effort" then
-			Probe = { reasoning_effort = Level }
-		else
-			Probe = { thinking = { type = "enabled", budget_tokens = 4000 } }
-		end
-
 		AI.Busy = true
-		AI.SetStatus("cek dukungan thinking ke API…", Theme.Muted)
+		AI.ThinkingRejected = {}
+		AI.SetStatus("cek thinking ke API (beberapa request kecil)…", Theme.Muted)
 
 		task.spawn(function()
-			local Base = NormalizeBase(AI.Config.BaseUrl)
-			local Body = {
-				model = AI.Config.Model,
-				max_tokens = 24,
-				messages = { { role = "user", content = "ping" } },
-			}
-			for Key, Value in pairs(Probe) do
-				Body[Key] = Value
+			local Url = NormalizeBase(AI.Config.BaseUrl) .. "/chat/completions"
+			local Report = { ("**Tes thinking** · model `%s` · level `%s`"):format(tostring(AI.Config.Model), Level), "" }
+			local Found, SawIgnored
+
+			for _, Format in ipairs(FormatOrder) do
+				local Body = {
+					model = AI.Config.Model,
+					stream = false,
+					messages = { { role = "user", content = "Berapa hasil 347 x 29 + 1783? Hitung teliti lalu jawab angkanya saja." } },
+				}
+				for Key, Value in pairs(ThinkingPayload(Level, Format)) do
+					Body[Key] = Value
+				end
+				if not Body.max_tokens then
+					Body.max_tokens = 4000
+				end
+
+				local Encoded = JsonEncode(Body)
+				if not Encoded then
+					table.insert(Report, "- encode JSON gagal (HttpService tidak tersedia)")
+					break
+				end
+
+				local Ok, Code, Res = HttpRequest(Url, "POST", AuthHeaders(), Encoded)
+				if not Ok then
+					table.insert(Report, ("- `%s`: request gagal (%s)"):format(Format, tostring(Res):sub(1, 80)))
+					break
+				end
+
+				if Code == 200 then
+					local _, Reasoning, Tokens = ExtractReply(JsonDecode(Res))
+					local Seen = (type(Reasoning) == "string" and #Reasoning > 0) or (Tokens or 0) > 0
+					local TokenText = Tokens and (" · " .. tostring(Tokens) .. " token") or ""
+					table.insert(Report, ("- `%s`: HTTP 200 · reasoning %s%s"):format(Format, Seen and "TERLIHAT" or "tidak terlihat", TokenText))
+					if Seen then
+						Found = Format
+						break
+					end
+					SawIgnored = true
+				else
+					local Decoded = JsonDecode(Res)
+					local Msg = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Res
+					table.insert(Report, ("- `%s`: HTTP %d · %s"):format(Format, Code, tostring(Msg):sub(1, 120)))
+					if Code == 401 or Code == 403 or Code == 429 or Code >= 500 then
+						break
+					end
+				end
 			end
 
-			local Encoded = JsonEncode(Body)
-			local Ok, Code, Res = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
 			AI.Busy = false
-
-			if not Ok then
-				AI.SetStatus("probe gagal: " .. tostring(Res), Theme.Err)
-				return
-			end
-
-			if Code == 200 then
-				AI.Config.ThinkingSupported = true
-				AI.SetStatus(("thinking DIDUKUNG · %s · format=%s"):format(AI.Config.Model, Format), Theme.Ok)
-			elseif Code == 400 or Code == 404 or Code == 422 then
-				local Decoded = JsonDecode(Res)
-				local Msg = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Res
-				AI.Config.ThinkingSupported = false
-				AI.Config.Thinking = "off"
-				AI.SetStatus(("thinking TIDAK didukung (HTTP %d): %s"):format(Code, tostring(Msg):sub(1, 80)), Theme.Err)
+			table.insert(Report, "")
+			if Found then
+				AI.WorkingFormat[AI.Config.Model] = Found
+				table.insert(Report, ("Format `%s` dipakai otomatis untuk model ini (selama format = auto)."):format(Found))
+				AI.SetStatus(("thinking AKTIF · format=%s · %s"):format(Found, tostring(AI.Config.Model)), Theme.Ok)
+			elseif SawIgnored then
+				table.insert(Report, "API menerima parameter tapi tidak mengembalikan reasoning. Bisa jadi gateway mengabaikan parameternya, atau model berpikir di belakang layar tanpa menampilkannya. Coba pilih format manual di Setelan lalu kirim pesan.")
+				AI.SetStatus("API menerima thinking tapi reasoning tidak terlihat", Theme.Muted)
 			else
-				AI.SetStatus(("probe HTTP %d — cek key/base url"):format(Code), Theme.Err)
+				table.insert(Report, "Semua format ditolak API (lihat alasan di atas). Thinking tidak dikirim sampai level/format/model diganti.")
+				AI.SetStatus("thinking ditolak API — lihat detail di chat", Theme.Err)
 			end
 			AI.RefreshThinkingUI()
+			AddBubble("assistant", table.concat(Report, "\n"))
 		end)
 	end
-
 	function AI.SetFullscreen(On)
 		if not UI.Panel then
 			return
@@ -29720,44 +30183,7 @@ do
 				Snapshot = OkSnap and Result or ""
 			end
 
-			local ThinkingUsed = ThinkingPayload() ~= nil
-			local Formats = {}
-			if ThinkingUsed then
-				local Auto = ThinkingFormat()
-				table.insert(Formats, Auto)
-				for _, Candidate in ipairs({ "effort", "budget", "anthropic" }) do
-					if Candidate ~= Auto then
-						table.insert(Formats, Candidate)
-					end
-				end
-			end
-
-			local StartIndex = AI.Config.Unlimited and 1 or math.max(1, #AI.Messages - 15)
-
-			local function BuildPayload(Format)
-				local Payload = {
-					model = AI.Config.Model,
-					temperature = AI.Config.Temperature,
-					stream = false,
-					messages = {
-						{ role = "system", content = SystemPrompt(Snapshot) },
-					},
-				}
-				if Format then
-					local Extra = ThinkingPayload(AI.Config.Thinking, Format)
-					for Key, Value in pairs(Extra or {}) do
-						Payload[Key] = Value
-					end
-				end
-				for Index = StartIndex, #AI.Messages do
-					table.insert(Payload.messages, AI.Messages[Index])
-				end
-				return JsonEncode(Payload)
-			end
-
-			local Attempt = 1
-			local Encoded = BuildPayload(Formats[Attempt])
-			if not Encoded then
+			if not JsonEncode({ ok = true }) then
 				AI.Busy = false
 				if Placeholder then
 					Placeholder.SetContent("Gagal encode JSON (HttpService tidak tersedia).", true)
@@ -29766,36 +30192,79 @@ do
 				return
 			end
 
-			local Base = NormalizeBase(AI.Config.BaseUrl)
-			local Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Encoded)
-
-			-- API beda-beda soal nama field thinking: coba format lain dulu sebelum menyerah
-			while Ok and (Code == 400 or Code == 422) and Attempt < #Formats do
-				local Lower = tostring(Body):lower()
-				if not (Lower:find("reasoning", 1, true) or Lower:find("thinking", 1, true) or Lower:find("unsupported", 1, true)) then
-					break
-				end
-				Attempt = Attempt + 1
-				local NextEncoded = BuildPayload(Formats[Attempt])
-				if not NextEncoded then
-					break
-				end
-				Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), NextEncoded)
+			local Level = AI.Config.Thinking
+			local WantThinking = Level ~= "off"
+			local RejectKey = tostring(AI.Config.Model) .. "|" .. tostring(Level) .. "|" .. tostring(AI.Config.ThinkingFormat)
+			local Skipped = WantThinking and AI.ThinkingRejected[RejectKey] ~= nil
+			local Chain = {}
+			if WantThinking and not Skipped then
+				Chain = ThinkingChain()
 			end
 
-			if ThinkingUsed and Code == 200 and Attempt > 1 then
-				AI.Config.ThinkingFormat = Formats[Attempt]
-				AI.SetStatus("thinking jalan dengan format " .. Formats[Attempt], Theme.Ok)
-			elseif ThinkingUsed and Code ~= 200 and Attempt == #Formats then
-				-- semua format ditolak: kirim sekali lagi tanpa thinking biar user tetap dapat jawaban
-				local Plain = BuildPayload(nil)
-				if Plain then
-					Ok, Code, Body = HttpRequest(Base .. "/chat/completions", "POST", AuthHeaders(), Plain)
+			local StartIndex = AI.Config.Unlimited and 1 or math.max(1, #AI.Messages - 15)
+			local SystemText = SystemPrompt(Snapshot)
+
+			-- Request thinking TIDAK mengirim temperature: banyak model reasoning menolaknya
+			-- (dulu temperature=0.3 ikut terkirim, jadi semua format thinking ditolak lalu dimatikan diam-diam).
+			local function BuildPayload(Format, NoTemperature)
+				local Payload = {
+					model = AI.Config.Model,
+					stream = false,
+					messages = { { role = "system", content = SystemText } },
+				}
+				if Format then
+					for Key, Value in pairs(ThinkingPayload(Level, Format) or {}) do
+						Payload[Key] = Value
+					end
+				elseif not NoTemperature then
+					Payload.temperature = AI.Config.Temperature
 				end
-				AI.Config.ThinkingSupported = false
-				AI.Config.Thinking = "off"
-				AI.RefreshThinkingUI()
-				AI.SetStatus("API menolak thinking — dikirim tanpa thinking", Theme.Muted)
+				for Index = StartIndex, #AI.Messages do
+					table.insert(Payload.messages, AI.Messages[Index])
+				end
+				return JsonEncode(Payload)
+			end
+
+			local function ErrorMessage(Raw)
+				local Decoded = JsonDecode(Raw)
+				local Message = Decoded and Decoded.error and (Decoded.error.message or Decoded.error) or Raw
+				return tostring(Message):sub(1, 200)
+			end
+
+			local Url = NormalizeBase(AI.Config.BaseUrl) .. "/chat/completions"
+			local Ok, Code, Body = true, 0, ""
+			local UsedFormat, FirstError
+
+			for _, Format in ipairs(Chain) do
+				local Encoded = BuildPayload(Format)
+				if not Encoded then
+					break
+				end
+				Ok, Code, Body = HttpRequest(Url, "POST", AuthHeaders(), Encoded)
+				if Ok and Code == 200 then
+					UsedFormat = Format
+					break
+				end
+				if not Ok or Code == 401 or Code == 403 or Code == 429 or Code >= 500 then
+					break
+				end
+				FirstError = FirstError or ErrorMessage(Body)
+			end
+
+			local Fatal = #Chain > 0 and not UsedFormat and (not Ok or Code == 401 or Code == 403 or Code == 429 or Code >= 500)
+
+			if not UsedFormat and not Fatal then
+				local Encoded = BuildPayload(nil)
+				Ok, Code, Body = HttpRequest(Url, "POST", AuthHeaders(), Encoded)
+				if Ok and (Code == 400 or Code == 422) and tostring(Body):lower():find("temperature", 1, true) then
+					local Retry = BuildPayload(nil, true)
+					if Retry then
+						Ok, Code, Body = HttpRequest(Url, "POST", AuthHeaders(), Retry)
+					end
+				end
+				if #Chain > 0 and Ok and Code == 200 then
+					AI.ThinkingRejected[RejectKey] = FirstError or "ditolak API"
+				end
 			end
 
 			if not Placeholder then
@@ -29813,35 +30282,52 @@ do
 				AI.SetStatus(("HTTP %d"):format(Code), Theme.Err)
 			else
 				local Decoded = JsonDecode(Body)
-				local Choice = Decoded and Decoded.choices and Decoded.choices[1]
-				local Message = Choice and Choice.message
-				local Content = Message and Message.content
-				local Reasoning = Message and (Message.reasoning_content or Message.reasoning)
+				local Answer, Reasoning, ReasoningTokens = ExtractReply(Decoded)
+				local HasReasoning = (type(Reasoning) == "string" and #Reasoning > 0) or (ReasoningTokens or 0) > 0
 
-				if type(Reasoning) == "string" and #Reasoning > 0 then
-					-- prepend as collapsible-looking quote so user sees thinking
-					Content = table.concat({
-						"> **Thinking**",
-						"> " .. Reasoning:gsub("\n", "\n> "),
-						"",
-						Content or "",
-					}, "\n")
+				local Note, Warn = "", false
+				if WantThinking then
+					if Skipped then
+						Note = " · thinking dilewati (ditolak API: " .. tostring(AI.ThinkingRejected[RejectKey]):sub(1, 60) .. ")"
+						Warn = true
+					elseif not UsedFormat then
+						Note = " · thinking ditolak API: " .. tostring(FirstError or "?"):sub(1, 80)
+						Warn = true
+					elseif HasReasoning then
+						Note = (" · thinking %s via %s"):format(Level, UsedFormat)
+						if ReasoningTokens and ReasoningTokens > 0 then
+							Note = Note .. (" · %d token reasoning"):format(ReasoningTokens)
+						end
+						AI.WorkingFormat[AI.Config.Model] = UsedFormat
+					else
+						Note = (" · thinking dikirim (%s) tapi API tidak mengirim reasoning"):format(UsedFormat)
+						Warn = true
+					end
 				end
 
-				if type(Content) == "string" and #Content > 0 then
-					Placeholder.SetContent(Content, false)
-					table.insert(AI.Messages, { role = "assistant", content = Content })
-					AI.SetStatus(("balasan diterima (%d karakter)"):format(#Content), Theme.Ok)
+				local Display = type(Answer) == "string" and Answer or ""
+				if type(Reasoning) == "string" and #Reasoning > 0 then
+					local Quoted = Reasoning:gsub("\r", ""):gsub("\n", "\n> ")
+					local Tail = #Display > 0 and Display or "*(model hanya mengirim reasoning — turunkan level thinking atau coba lagi)*"
+					Display = "> **Thinking**\n> " .. Quoted .. "\n\n" .. Tail
+				end
+
+				if #Display > 0 then
+					Placeholder.SetContent(Display, false)
+					-- riwayat hanya menyimpan JAWABAN, bukan reasoning, supaya konteks tidak membengkak
+					if type(Answer) == "string" and #Answer > 0 then
+						table.insert(AI.Messages, { role = "assistant", content = Answer })
+					end
+					AI.SetStatus(("balasan diterima (%d karakter)"):format(#Display) .. Note, Warn and Theme.Muted or Theme.Ok)
 				else
 					Placeholder.SetContent("Respons tidak berisi pesan.\n\n```\n" .. tostring(Body):sub(1, 400) .. "\n```", true)
-					AI.SetStatus("respons kosong", Theme.Err)
+					AI.SetStatus("respons kosong" .. Note, Theme.Err)
 				end
 			end
 
 			AI.Busy = false
 		end)
-	end
-
+		end
 	--// ───────────────────────── Boot ───────────────────────── \\--
 
 	LoadConfig()
