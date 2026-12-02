@@ -28693,6 +28693,13 @@ do
 				if setthreadidentity then
 					pcall(setthreadidentity, 8)
 				end
+				-- Paksa Dex memakai environment global executor, bukan environment turunan Cobalt
+				-- (Cobalt memakai env kustom + hook; ini penyebab umum Dex berhenti setelah loading).
+				if setfenv and getgenv then
+					pcall(function()
+						setfenv(Fn, getgenv())
+					end)
+				end
 				local OkRun, RunErr = pcall(Fn)
 				State.Done, State.Ok, State.Err = true, OkRun, RunErr
 			end)
@@ -28730,13 +28737,46 @@ do
 					break
 				end
 			end
-			if LogConn then
-				LogConn:Disconnect()
-			end
 			local Names = ShowDexGuis()
 			if #Names > 0 then
 				AI.SetStatus("Dex aktif · GUI: " .. table.concat(Names, ", "):sub(1, 70) .. " (cari ikon/tombol Dex di layar)", Theme.Ok)
+
+				-- Layar loading Dex sudah terdeteksi, tapi menu utama baru dibuat belakangan.
+				-- Pantau 20 detik: kalau Dex error / GUI-nya hilang, laporkan alasannya.
+				task.delay(20, function()
+					if LogConn then
+						LogConn:Disconnect()
+					end
+					local Alive = 0
+					for _, Gui in ipairs(AI.DexGuis or {}) do
+						local OkParent, Parent = pcall(function()
+							return Gui.Parent
+						end)
+						if OkParent and Parent ~= nil then
+							Alive = Alive + 1
+						end
+					end
+					if #Logs > 0 or Alive == 0 then
+						local Report = {
+							"**Pantauan Dex (20 detik setelah dijalankan)**",
+							"",
+							("GUI Dex yang masih ada: %d dari %d"):format(Alive, #(AI.DexGuis or {})),
+						}
+						if #Logs > 0 then
+							table.insert(Report, "")
+							table.insert(Report, "Error/warning di output (bisa termasuk dari game):")
+							table.insert(Report, "```")
+							table.insert(Report, table.concat(Logs, "\n"))
+							table.insert(Report, "```")
+						end
+						AI.AddBubble("error", table.concat(Report, "\n"))
+						AI.SetStatus("Dex bermasalah setelah loading — lihat detail di chat", Theme.Err)
+					end
+				end)
 			else
+				if LogConn then
+					LogConn:Disconnect()
+				end
 				AI.SetStatus("Dex jalan tapi TIDAK ada GUI baru terdeteksi — detail di chat", Theme.Err)
 				local Lines = {
 					"**Dex dijalankan, tapi tidak ada GUI baru.**",
