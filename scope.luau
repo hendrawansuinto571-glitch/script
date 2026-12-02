@@ -28553,6 +28553,50 @@ do
 		AI.AddBubble("error", ("**%s**\n\n```\n%s\n```"):format(Title, tostring(Detail):sub(1, 600)))
 	end
 
+	local function GuiSnapshot()
+		local Set = {}
+		local Containers = {}
+		if gethui then
+			local OkHui, Hui = pcall(gethui)
+			if OkHui and Hui then
+				table.insert(Containers, Hui)
+			end
+		end
+		pcall(function()
+			table.insert(Containers, game:GetService("CoreGui"))
+		end)
+		pcall(function()
+			local Gui = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			if Gui then
+				table.insert(Containers, Gui)
+			end
+		end)
+		for _, Container in ipairs(Containers) do
+			local Ok, Kids = pcall(function()
+				return Container:GetChildren()
+			end)
+			if Ok then
+				for _, Kid in ipairs(Kids) do
+					Set[Kid] = true
+				end
+			end
+		end
+		return Set
+	end
+
+	local function ShowDexGuis()
+		local Names = {}
+		for _, Gui in ipairs(AI.DexGuis or {}) do
+			pcall(function()
+				if Gui:IsA("ScreenGui") then
+					Gui.Enabled = true
+				end
+				table.insert(Names, Gui.Name)
+			end)
+		end
+		return Names
+	end
+
 	function AI.ShowDexDialog()
 		if not UI.DexDialog then
 			AI.SetStatus("buka panel AI dulu", Theme.Muted)
@@ -28622,6 +28666,7 @@ do
 
 			-- Dex biasanya menjalankan loop sendiri dan tidak pernah "selesai":
 			-- jalankan di thread terpisah, tunggu error awal maksimal 8 detik.
+			local Before = GuiSnapshot()
 			local State = { Done = false, Ok = true, Err = nil }
 			task.spawn(function()
 				local OkRun, RunErr = pcall(Fn)
@@ -28642,7 +28687,22 @@ do
 			DexMarkLoaded(Where)
 			AI.Config.DexSource = TrimText(Input)
 			SaveConfig()
-			AI.SetStatus("Dex aktif dari " .. tostring(Where), Theme.Ok)
+
+			-- Cari GUI baru yang dibuat Dex (CoreGui / gethui / PlayerGui), nyalakan, dan laporkan
+			task.wait(0.5)
+			local After = GuiSnapshot()
+			AI.DexGuis = {}
+			for Gui in pairs(After) do
+				if not Before[Gui] then
+					table.insert(AI.DexGuis, Gui)
+				end
+			end
+			local Names = ShowDexGuis()
+			if #Names > 0 then
+				AI.SetStatus("Dex aktif · GUI: " .. table.concat(Names, ", "):sub(1, 70) .. " (cari ikon/tombol Dex di layar)", Theme.Ok)
+			else
+				AI.SetStatus("Dex jalan tapi TIDAK ada GUI baru terdeteksi (Dex ini mungkin butuh keybind / error diam-diam)", Theme.Err)
+			end
 		end)
 
 		return true
@@ -28650,7 +28710,12 @@ do
 
 	function AI.LoadDex()
 		if AI.DexLoaded then
-			AI.SetStatus("Dex sudah aktif", Theme.Ok)
+			local Names = ShowDexGuis()
+			if #Names > 0 then
+				AI.SetStatus("Dex aktif · GUI ditampilkan: " .. table.concat(Names, ", "):sub(1, 70), Theme.Ok)
+			else
+				AI.SetStatus("Dex aktif, tapi tidak ada GUI terdeteksi — klik 'Cari Dex' > Muat & Jalankan untuk muat ulang", Theme.Err)
+			end
 			return true
 		end
 		if AI.DexLoading then
